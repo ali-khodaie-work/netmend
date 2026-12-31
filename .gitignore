@@ -1,0 +1,20 @@
+# Local runtime data (never commit logs, backups, shortcuts or exports)
+logs/
+backups/
+*.log
+*.lnk
+
+# Build / tooling output
+graphify-out/
+__pycache__/
+*.pyc
+node_modules/
+.vs/
+*.user
+*.zip
+dist/
+
+# OS noise
+Thumbs.db
+desktop.ini
+.DS_Store
