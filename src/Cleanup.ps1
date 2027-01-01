@@ -258,11 +258,9 @@ function Clear-InheritedProxyEnv {
         $val = [string]$vars[$name]
         if ([string]::IsNullOrWhiteSpace($val)) { continue }
         [Environment]::SetEnvironmentVariable($name, $null, [EnvironmentVariableTarget]::Process)
-        # Some PowerShell 7 builds on CI leave the variable present with an empty value; make sure
-        # it is fully gone through the Env: provider too.
-        if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name, [EnvironmentVariableTarget]::Process))) {
-            try { Remove-Item -LiteralPath ('Env:' + $name) -Force -ErrorAction SilentlyContinue } catch { }
-        }
+        # Some PowerShell 7 builds leave the variable present (empty) after SetEnvironmentVariable;
+        # remove it through the Env: provider as well so child processes do not inherit it at all.
+        try { Remove-Item -LiteralPath ('Env:' + $name) -Force -ErrorAction SilentlyContinue } catch { }
         [void]$removed.Add([PSCustomObject]@{ Name = $name; Value = $val })
     }
     return @($removed)

@@ -8,6 +8,7 @@
 # and a backup of the original file is written before any change.
 
 $script:OpenCodeProxyNamePattern = '(?i)^(http|https|all|ftp)_proxy$'
+$script:OpenCodeCommonProxyPorts = @(10810, 10809, 10808, 10811, 10820, 10830, 7890, 7891, 7897, 8080, 8118, 8888, 1080, 2080, 20171, 20172, 20808, 20809)
 
 function Get-OpenCodeConfigDir {
     if (-not [string]::IsNullOrWhiteSpace($env:NETMEND_OPENCODE_DIR)) { return [string]$env:NETMEND_OPENCODE_DIR }
@@ -147,7 +148,7 @@ function Get-OpenCodeLocalProxyCandidates {
     # Pure ordering helper: common local proxy ports first (V2RayN, Arman, Clash, ...), then any
     # other listening loopback port. Only ports that are actually listening are returned.
     param([int[]]$ListeningPorts = @())
-    $common = @(10810, 10809, 10808, 10811, 10820, 10830, 7890, 7891, 7897, 8080, 8118, 8888, 1080, 2080, 20171, 20172, 20808, 20809)
+    $common = $script:OpenCodeCommonProxyPorts
     $set = New-Object 'System.Collections.Generic.HashSet[int]'
     foreach ($p in @($ListeningPorts)) { if ($p -gt 0 -and $p -le 65535) { [void]$set.Add([int]$p) } }
     $urls = New-Object System.Collections.Generic.List[string]
@@ -214,8 +215,17 @@ function Get-OpenCodeActiveProxy {
 
     $ports = $ListeningPorts
     if ($null -eq $ports) {
-        $ports = @()
-        try { foreach ($lp in @(Get-ListenerPorts)) { $ports += [int]$lp } } catch { }
+        # Probe known proxy ports on any interface, plus other listeners bound specifically to
+        # loopback. Skipping unrelated system listeners keeps a run fast when no proxy is running.
+        $picked = New-Object 'System.Collections.Generic.HashSet[int]'
+        try {
+            foreach ($ep in @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners())) {
+                $p = [int]$ep.Port
+                if ($p -le 0 -or $p -gt 65535) { continue }
+                if ($script:OpenCodeCommonProxyPorts -contains $p -or [System.Net.IPAddress]::IsLoopback($ep.Address)) { [void]$picked.Add($p) }
+            }
+        } catch { }
+        $ports = @($picked)
     }
     foreach ($url in @(Get-OpenCodeLocalProxyCandidates -ListeningPorts $ports)) {
         $info = ConvertTo-OpenCodeProxyUrl -Value $url

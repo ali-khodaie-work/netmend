@@ -583,6 +583,17 @@ Assert-Equal -Expected 'winhttp_reset|machine_env|portproxy_reset' -Actual ($pen
 Assert-Equal -Expected 0 -Actual @(Get-PendingProxyAdminTasks -WinHttpState $winBroken -MachineEnvVars @([PSCustomObject]@{ Name = 'HTTP_PROXY'; Value = '   ' }) -PortProxyRules @()).Count -Name 'broken WinHTTP probe and blank machine env produce no tasks'
 Assert-Equal -Expected 'machine_env' -Actual (@(Get-PendingProxyAdminTasks -WinHttpState $winDirect -MachineEnvVars @([PSCustomObject]@{ Name = 'HTTPS_PROXY'; Value = 'socks5://127.0.0.1:1080' }) -PortProxyRules @()) -join '|') -Name 'live machine proxy env still requires cleanup'
 
+# WinHTTP output parser (locale tolerant)
+$whParseDirect = ConvertFrom-WinHttpShowProxyOutput -Text "Current WinHTTP proxy settings:`r`n`r`n    Direct access (no proxy server).`r`n"
+Assert-True -Condition ($whParseDirect.Ok -and $whParseDirect.IsDirect -and $whParseDirect.ProxyString -eq '') -Name 'WinHTTP parser: English direct output'
+$whParseProxy = ConvertFrom-WinHttpShowProxyOutput -Text "Current WinHTTP proxy settings:`r`n`r`n    Proxy Server(s) : 127.0.0.1:10810`r`n    Bypass List     : <local>`r`n"
+Assert-True -Condition ($whParseProxy.Ok -and -not $whParseProxy.IsDirect -and $whParseProxy.ProxyString -eq '127.0.0.1:10810') -Name 'WinHTTP parser: proxy server extracted'
+$whParseLocalizedDirect = ConvertFrom-WinHttpShowProxyOutput -Text "تنظیمات پروکسی فعلی WinHTTP:`r`n`r`n    دسترسی مستقیم (بدون سرور پروکسی).`r`n"
+Assert-True -Condition ($whParseLocalizedDirect.Ok -and $whParseLocalizedDirect.IsDirect -and $whParseLocalizedDirect.ProxyString -eq '') -Name 'WinHTTP parser: localized direct output treated as direct'
+$whParseLocalizedProxy = ConvertFrom-WinHttpShowProxyOutput -Text "تنظیمات پروکسی فعلی WinHTTP:`r`n`r`n    سرور پروکسی: http=127.0.0.1:1080;https=127.0.0.1:1080`r`n"
+Assert-True -Condition ($whParseLocalizedProxy.Ok -and -not $whParseLocalizedProxy.IsDirect -and $whParseLocalizedProxy.ProxyString -match '127\.0\.0\.1:1080') -Name 'WinHTTP parser: localized proxy endpoint extracted'
+Assert-Equal -Expected $false -Actual (ConvertFrom-WinHttpShowProxyOutput -Text '').Ok -Name 'WinHTTP parser: empty output is not ok'
+
 # Admin result relay and task result shape
 $nrDefault = New-TaskResult -Task 'x' -Status 'ok' -Message 'm'
 Assert-Equal -Expected 0 -Actual @($nrDefault.Lines).Count -Name 'New-TaskResult defaults to no lines'
@@ -618,6 +629,7 @@ try {
     $afterHttps = [Environment]::GetEnvironmentVariable('https_proxy', [EnvironmentVariableTarget]::Process)
     Assert-True -Condition ([string]::IsNullOrEmpty($afterHttp)) -Name 'process HTTP_PROXY removed' -Detail ("after=[" + $afterHttp + "]")
     Assert-True -Condition ([string]::IsNullOrEmpty($afterHttps)) -Name 'process https_proxy removed' -Detail ("after=[" + $afterHttps + "]")
+    Assert-True -Condition (-not (Test-Path -LiteralPath 'Env:HTTP_PROXY') -and -not (Test-Path -LiteralPath 'Env:https_proxy')) -Name 'cleared process proxy vars are absent from the Env provider'
     Assert-Equal -Expected $noBefore -Actual ([Environment]::GetEnvironmentVariable('NO_PROXY', [EnvironmentVariableTarget]::Process)) -Name 'NO_PROXY is not treated as a proxy variable'
 } finally {
     foreach ($n in $proxyEnvNames) { [Environment]::SetEnvironmentVariable($n, $null, [EnvironmentVariableTarget]::Process) }

@@ -372,25 +372,47 @@ function Clear-NetCaches {
     try { & ipconfig.exe /flushdns 2>$null | Out-Null } catch { }
 }
 
-function Get-WinHttpProxyState {
-    $raw = ''
-    try { $raw = (& netsh.exe winhttp show proxy 2>&1 | Out-String) } catch {
-        return [PSCustomObject]@{ Ok = $false; Raw = ''; ProxyString = ''; IsDirect = $false; IsDeadLoopback = $false }
+function ConvertFrom-WinHttpShowProxyOutput {
+    # Parses `netsh winhttp show proxy` output. Windows translations may localize "Direct access"
+    # and the field labels, so fall back to finding any host:port endpoint and treat a successful
+    # response with no endpoint as direct access.
+    param([string]$Text)
+    $raw = [string]$Text
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return [PSCustomObject]@{ Ok = $false; Raw = ''; ProxyString = ''; IsDirect = $false }
     }
     $isDirect = ($raw -match '(?i)Direct access')
     $proxyString = ''
     if ($raw -match '(?im)^\s*Proxy Server\(s\)\s*:\s*(.+?)\s*$') {
         $proxyString = $matches[1].Trim()
     } elseif (-not $isDirect) {
-        $m = [regex]::Match($raw, '(?i)(?:[a-z0-9]+=)?(?:127\.0\.0\.1|localhost|\[::1\]):\d+')
+        $m = [regex]::Match($raw, '(?i)(?:[a-z0-9_]+=)?(?:\[[0-9a-f:]+\]|[a-z0-9_][a-z0-9_.\-]*):\d{1,5}')
         if ($m.Success) { $proxyString = $m.Value }
     }
+    if (-not $proxyString -and -not $isDirect) { $isDirect = $true }
+    return [PSCustomObject]@{ Ok = $true; Raw = $raw.Trim(); ProxyString = $proxyString; IsDirect = $isDirect }
+}
+
+function Get-WinHttpProxyState {
+    $raw = ''
+    $code = -1
+    try {
+        $raw = (& netsh.exe winhttp show proxy 2>&1 | Out-String)
+        $code = $LASTEXITCODE
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Raw = ''; ProxyString = ''; IsDirect = $false; IsDeadLoopback = $false }
+    }
+    if ($code -ne 0 -or [string]::IsNullOrWhiteSpace($raw)) {
+        return [PSCustomObject]@{ Ok = $false; Raw = $raw.Trim(); ProxyString = ''; IsDirect = $false; IsDeadLoopback = $false }
+    }
+    $parsed = ConvertFrom-WinHttpShowProxyOutput -Text $raw
+    $proxyString = [string]$parsed.ProxyString
     $dead = $false
     if ($proxyString) {
         $info = Get-DeadLoopbackProxyInfo -ProxyString $proxyString
         if ($info -and $info.Applicable -and -not $info.AnyLive) { $dead = $true }
     }
-    return [PSCustomObject]@{ Ok = $true; Raw = $raw.Trim(); ProxyString = $proxyString; IsDirect = $isDirect; IsDeadLoopback = $dead }
+    return [PSCustomObject]@{ Ok = [bool]$parsed.Ok; Raw = [string]$parsed.Raw; ProxyString = $proxyString; IsDirect = [bool]$parsed.IsDirect; IsDeadLoopback = $dead }
 }
 
 function Ensure-Backup {
