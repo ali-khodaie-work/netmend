@@ -61,7 +61,27 @@ function Copy-AppTree {
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $entry = Join-Path $InstallDir 'src\Netmend.ps1'
 $icon = Join-Path $InstallDir 'assets\brand\netmend.ico'
+$launcherExe = Join-Path $InstallDir 'Netmend.exe'
+$launcherSource = Join-Path $InstallDir 'src\NetmendLauncher.cs'
 $shortcutArgs = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + $entry + '"'
+
+function Build-NetmendLauncher {
+    $candidates = @(
+        (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+        (Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+    )
+    $csc = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $csc) { throw 'کامپایلر C# دات‌نت پیدا نشد؛ Netmend.exe ساخته نشد.' }
+    if (-not (Test-Path -LiteralPath $launcherSource -PathType Leaf)) { throw "سورس اجرایی Netmend پیدا نشد: $launcherSource" }
+    $tmpExe = $launcherExe + '.tmp'
+    if (Test-Path -LiteralPath $tmpExe) { Remove-Item -LiteralPath $tmpExe -Force }
+    $cscOut = & $csc /nologo /target:winexe /optimize+ /codepage:65001 ('/win32icon:' + $icon) /r:System.Windows.Forms.dll ('/out:' + $tmpExe) $launcherSource 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmpExe -PathType Leaf)) {
+        throw ("ساخت Netmend.exe ناموفق بود: " + (($cscOut | Out-String).Trim()))
+    }
+    if (Test-Path -LiteralPath $launcherExe) { Remove-Item -LiteralPath $launcherExe -Force }
+    [IO.File]::Move($tmpExe, $launcherExe)
+}
 
 function New-NetmendShortcut {
     param([string]$LnkPath)
@@ -73,10 +93,10 @@ function New-NetmendShortcut {
     $tmp = Join-Path $dir ('netmend-tmp-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.lnk')
     try {
         $sc = $ws.CreateShortcut($tmp)
-        $sc.TargetPath = $psExe
-        $sc.Arguments = $shortcutArgs
+        $sc.TargetPath = $launcherExe
+        $sc.Arguments = ''
         $sc.WorkingDirectory = $InstallDir
-        $sc.IconLocation = $icon + ',0'
+        $sc.IconLocation = $launcherExe + ',0'
         $sc.Description = 'Netmend — تشخیص و تعمیر خودکار اختلال‌های اینترنت ناشی از پروکسی و VPNهای جامانده'
         $sc.WindowStyle = 1
         $sc.Save()
@@ -99,6 +119,8 @@ if ($installFull -ieq $repoFull) {
 }
 
 if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw "نصب کامل نشد؛ فایل اجرایی پیدا نشد: $entry" }
+Build-NetmendLauncher
+if (-not (Test-Path -LiteralPath $launcherExe -PathType Leaf)) { throw "نصب کامل نشد؛ فایل اجرایی پیدا نشد: $launcherExe" }
 
 $made = @()
 if (-not $NoDesktopShortcut) {
@@ -125,7 +147,7 @@ Write-Output 'نصب کامل شد. برای اجرا، میان‌بر Netmend 
 
 if (-not $NoLaunch) {
     try {
-        Start-Process -FilePath $psExe -ArgumentList $shortcutArgs -WorkingDirectory $InstallDir | Out-Null
+        Start-Process -FilePath $launcherExe -WorkingDirectory $InstallDir | Out-Null
         Write-Output 'Netmend اجرا شد.'
     } catch {
         Write-Output ("اجرای خودکار ناموفق بود؛ میان‌بر Netmend را دستی باز کنید: " + $_.Exception.Message)

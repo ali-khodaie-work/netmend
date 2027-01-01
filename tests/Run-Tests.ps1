@@ -122,6 +122,7 @@ $requiredFiles = @(
     'Install.cmd',
     'Uninstall.cmd',
     'src\Netmend.ps1',
+    'src\NetmendLauncher.cs',
     'src\Common.ps1',
     'src\Diagnostics.ps1',
     'src\Cleanup.ps1',
@@ -238,6 +239,37 @@ try {
     }
 } catch {
     Assert-True -Condition $false -Name 'UI compile check setup (Windows Forms / Drawing assemblies load)' -Detail $_.Exception.Message
+}
+
+# The ICO must contain uncompressed DIB frames for small sizes; PNG-only small frames can render
+# as a blank white page in Explorer on some Windows builds.
+$icoBytes = [IO.File]::ReadAllBytes((Join-Path $assetsDir 'brand\netmend.ico'))
+$icoCount = [BitConverter]::ToUInt16($icoBytes, 4)
+$icoSmallPng = $false
+for ($i = 0; $i -lt $icoCount; $i++) {
+    $o = 6 + ($i * 16)
+    $w = [int]$icoBytes[$o]; if ($w -eq 0) { $w = 256 }
+    $size = [BitConverter]::ToUInt32($icoBytes, $o + 8)
+    $off = [BitConverter]::ToUInt32($icoBytes, $o + 12)
+    if ($w -le 48 -and $size -ge 4 -and $icoBytes[$off] -eq 0x89 -and $icoBytes[$off + 1] -eq 0x50) { $icoSmallPng = $true }
+}
+Assert-True -Condition (-not $icoSmallPng) -Name 'icon small frames are DIB (not PNG)'
+
+# ---------------------------------------------------------------------------
+Write-Section 'Launcher compile (C# 5 / .NET Framework)'
+
+$cscPath = @(
+    (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+    (Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if ($cscPath) {
+    $launcherOut = Join-Path $env:TEMP ('netmend-launcher-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.exe')
+    $launcherLog = & $cscPath /nologo /target:winexe /optimize+ /codepage:65001 ('/win32icon:' + (Join-Path $assetsDir 'brand\netmend.ico')) /r:System.Windows.Forms.dll ('/out:' + $launcherOut) (Join-Path $srcDir 'NetmendLauncher.cs') 2>&1
+    $launcherOk = ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $launcherOut -PathType Leaf))
+    Assert-True -Condition $launcherOk -Name 'NetmendLauncher.cs compiles to a WinExe' -Detail (($launcherLog | Out-String).Trim())
+    if (Test-Path -LiteralPath $launcherOut) { Remove-Item -LiteralPath $launcherOut -Force -ErrorAction SilentlyContinue }
+} else {
+    Write-Host '  [SKIP] NetmendLauncher.cs compile (csc.exe not found)'
 }
 
 # ---------------------------------------------------------------------------

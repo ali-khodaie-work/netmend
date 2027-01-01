@@ -5,6 +5,7 @@ backups/
 *.lnk
 
 # Build / tooling output
+Netmend.exe
 graphify-out/
 __pycache__/
 *.pyc
