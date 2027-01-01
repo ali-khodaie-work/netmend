@@ -88,23 +88,15 @@ function New-NetmendShortcut {
     $dir = Split-Path -Parent $LnkPath
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $ws = New-Object -ComObject WScript.Shell
-    # WScript.Shell cannot save directly to a Unicode filename, so save under an ASCII temp name
-    # in the same folder and rename it with .NET (which fully supports Unicode paths).
-    $tmp = Join-Path $dir ('netmend-tmp-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.lnk')
-    try {
-        $sc = $ws.CreateShortcut($tmp)
-        $sc.TargetPath = $launcherExe
-        $sc.Arguments = ''
-        $sc.WorkingDirectory = $InstallDir
-        $sc.IconLocation = $launcherExe + ',0'
-        $sc.Description = 'Netmend — تشخیص و تعمیر خودکار اختلال‌های اینترنت ناشی از پروکسی و VPNهای جامانده'
-        $sc.WindowStyle = 1
-        $sc.Save()
-        if (Test-Path -LiteralPath $LnkPath) { Remove-Item -LiteralPath $LnkPath -Force }
-        [IO.File]::Move($tmp, $LnkPath)
-    } finally {
-        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-    }
+    if (Test-Path -LiteralPath $LnkPath) { Remove-Item -LiteralPath $LnkPath -Force }
+    $sc = $ws.CreateShortcut($LnkPath)
+    $sc.TargetPath = $launcherExe
+    $sc.Arguments = ''
+    $sc.WorkingDirectory = $InstallDir
+    $sc.IconLocation = $launcherExe + ',0'
+    $sc.Description = 'Netmend — تشخیص و تعمیر خودکار اختلال‌های اینترنت ناشی از پروکسی و VPNهای جامانده'
+    $sc.WindowStyle = 1
+    $sc.Save()
 }
 
 Write-Output 'در حال نصب Netmend...'
