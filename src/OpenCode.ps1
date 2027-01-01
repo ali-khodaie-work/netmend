@@ -136,7 +136,7 @@ function Test-OpenCodeProxyProbe {
         $request.UserAgent = 'Netmend'
         $response = $request.GetResponse()
         $code = [int]$response.StatusCode
-        return ($code -ge 200 -and $code -lt 400)
+        return ($code -eq 200)
     } catch {
         return $false
     } finally {
@@ -293,13 +293,34 @@ function Restart-OpenCodeServiceIfRunning {
     }
 }
 
+# Only consider listeners owned by the VPN core. OpenCode's own HTTP server can
+# answer an ordinary GET, but it must never become its own upstream proxy.
+function Get-OpenCodeListenerState {
+    $vpn = @(Get-Process -Name 'arman-vpn-core' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $cli = @(Get-Process -Name 'opencode-cli','opencode-desktop' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $ports = @{ ArmanRunning = ($vpn.Count -gt 0); Arman = @(); Internal = @() }
+    if ($vpn.Count + $cli.Count -gt 0) {
+        try {
+            $listeners = Get-NetTCPConnection -State Listen -ErrorAction Stop
+            foreach ($l in $listeners) {
+                if ($cli -contains $l.OwningProcess) { $ports.Internal += $l.LocalPort }
+                if ($vpn -contains $l.OwningProcess -and $l.LocalAddress -in @('127.0.0.1','0.0.0.0')) {
+                    $ports.Arman += $l.LocalPort
+                }
+            }
+        } catch { Write-Log 'OpenCode: could not enumerate local listeners' 'WARN' }
+    }
+    return $ports
+}
+
 function Repair-OpenCodeProxy {
     param(
         [string]$ConfigDir = '',
         [string]$ActiveProxyUrl = '',
         [scriptblock]$Probe = $null,
         [switch]$NoServiceRestart,
-        [switch]$IgnoreSystemProxy
+        [switch]$IgnoreSystemProxy,
+        $Listeners = $null
     )
     $dry = [bool]$script:DryRun
     $result = [PSCustomObject]@{
@@ -369,7 +390,36 @@ function Repair-OpenCodeProxy {
 
     # Decide whether OpenCode should use the currently working proxy or connect directly.
     $activeInfo = $null
-    if (-not [string]::IsNullOrWhiteSpace($ActiveProxyUrl)) {
+    $checkDirect = -not $Probe
+    if (-not $Probe -and -not $Listeners) { $Listeners = Get-OpenCodeListenerState }
+    if ($Listeners) {
+        $useArman = $Listeners.ArmanRunning
+        $internalPorts = $Listeners.Internal
+        $customProbe = $Probe
+        $Probe = {
+            param($proxyAddress)
+            $endpoint = ConvertTo-OpenCodeProxyUrl -Value $proxyAddress
+            if (-not $endpoint) { return $false }
+            if ($endpoint.Host -in @('127.0.0.1','localhost','::1','0.0.0.0') -and $internalPorts -contains $endpoint.Port) { return $false }
+            if ($customProbe) { return (& $customProbe $proxyAddress) }
+            if (-not $useArman) { return (Test-OpenCodeProxyProbe -ProxyUrl $proxyAddress) }
+            return (Test-OpenCodeProxyProbe -ProxyUrl $proxyAddress -TimeoutMs 4500 -TestUrl 'https://opencode.ai/zen/v1/models')
+        }
+    }
+    if ($Listeners -and $Listeners.ArmanRunning -and -not $ActiveProxyUrl) {
+        foreach ($url in @(Get-OpenCodeLocalProxyCandidates -ListeningPorts $Listeners.Arman)) {
+            if (& $Probe $url) {
+                $activeInfo = ConvertTo-OpenCodeProxyUrl -Value $url
+                break
+            }
+        }
+        if (-not $activeInfo) {
+            $result.Status = 'error'
+            $result.Message = 'اتصال آرمان به OpenCode تأیید نشد. تنظیمات قبلی حفظ شد. پس از اتصال VPN دوباره بررسی کنید.'
+            Write-Log 'OpenCode: no verified Arman HTTPS proxy. Configuration preserved.' 'WARN'
+            return $result
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($ActiveProxyUrl)) {
         $candidate = ConvertTo-OpenCodeProxyUrl -Value $ActiveProxyUrl
         if ($candidate) {
             $ok = $false
@@ -549,7 +599,7 @@ function Repair-OpenCodeProxy {
             $result.Message = $result.Message + (' آزمایش نهایی اتصال از طریق پروکسی {0} ناموفق بود؛ اتصال شبکه یا VPN را بررسی کنید.' -f $safeFinal)
             Write-Log ('OpenCode final connectivity check via {0}: failed' -f $safeFinal) 'WARN'
         }
-    } elseif (-not $Probe) {
+    } elseif ($checkDirect) {
         $directOk = [bool](Test-DirectInternet)
         $result.FinalCheckOk = $directOk
         if ($directOk) {

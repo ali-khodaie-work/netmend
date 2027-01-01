@@ -916,6 +916,21 @@ try {
   }
 }
 '@
+    # Model the desktop service, the VPN control port and a changed forwarding port.
+    $listeners = @{ ArmanRunning = $true; Internal = @(28894); Arman = @(10820, 28894, 32100) }
+    $vpnProbe = { param($u) $u -in @('http://127.0.0.1:28894','http://127.0.0.1:32100') }
+    $loopJson = $staleJson.Replace('40111','28894')
+    Write-OpenCodeTestService -Dir $ocDir -JsonText $loopJson
+    $failedVpn = Repair-OpenCodeProxy -Listeners $listeners -Probe { $false }
+    Assert-Equal -Expected 'error' -Actual $failedVpn.Status -Name 'Arman unavailable: warn instead of clearing proxy'
+    Assert-Equal -Expected $loopJson -Actual ([IO.File]::ReadAllText((Join-Path $ocDir 'service.json'))) -Name 'Failed VPN check preserves config'
+    $fixedVpn = Repair-OpenCodeProxy -Listeners $listeners -Probe $vpnProbe
+    Assert-Equal -Expected 'fixed' -Actual $fixedVpn.Status -Name 'Arman repair fixes self proxy'
+    Assert-Equal -Expected 'http://127.0.0.1:32100' -Actual $fixedVpn.NewValue -Name 'Arman repair rejects internal and control ports'
+    Assert-Equal -Expected 4 -Actual @((Get-OpenCodeProxyState).Entries | Where-Object { $_.Value -eq $fixedVpn.NewValue }).Count -Name 'Arman repair updates all four variables'
+    $again = Repair-OpenCodeProxy -Listeners $listeners -Probe $vpnProbe
+    Assert-Equal -Expected 'ok' -Actual $again.Status -Name 'Repeated Arman checks leave correct settings alone'
+
     Write-OpenCodeTestService -Dir $ocDir -JsonText $credJson
     $res = Repair-OpenCodeProxy -Probe { $false }
     Assert-Equal -Expected 'fixed' -Actual $res.Status -Name 'OpenCode repair: dead authenticated proxy removed'
