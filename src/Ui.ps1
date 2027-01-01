@@ -1,4 +1,4 @@
-﻿# WinForms UI for NetMind. All functions are safe no-ops in -NoGui mode.
+﻿# WinForms UI for Netmend. All functions are safe no-ops in -NoGui mode.
 # The interface is right-to-left Persian, dark, and drawn by the owner-drawn controls in UiControls.cs.
 
 $script:UiFonts = New-Object System.Collections.ArrayList
@@ -86,6 +86,14 @@ function Reset-UiChecks {
             $chip = $script:UiChips[$key]
             if ($chip) { $chip.State = 0 }
         }
+        $openChip = $script:UiChips['OpenCode']
+        if ($openChip) {
+            $openChip.ValueOk = 'سالم'
+            $openChip.ValueWarn = 'نیاز به اصلاح'
+            $openChip.ValueFail = 'ناموفق'
+            $openChip.ValueNeutral = 'پیدا نشد'
+            $openChip.State = 0
+        }
         [System.Windows.Forms.Application]::DoEvents()
     } catch { }
 }
@@ -105,6 +113,33 @@ function Set-UiChecks {
         $chip = $script:UiChips['Dns']
         if ($chip) { $chip.State = $(if ($Dns) { 1 } else { 2 }) }
         [System.Windows.Forms.Application]::DoEvents()
+    } catch { }
+}
+
+function Set-UiOpenCode {
+    param(
+        [ValidateSet('Pending', 'Ok', 'Clean', 'Fixed', 'DryRun', 'None', 'Warn')]
+        [string]$State = 'Pending'
+    )
+    if ($script:NoGui) { return }
+    try {
+        $chip = $script:UiChips['OpenCode']
+        if ($chip) {
+            $chip.ValueOk = 'سالم'
+            $chip.ValueWarn = 'نیاز به اصلاح'
+            $chip.ValueFail = 'ناموفق'
+            $chip.ValueNeutral = 'پیدا نشد'
+            switch ($State) {
+                'Ok'     { $chip.State = 1 }
+                'Clean'  { $chip.ValueOk = 'بدون پروکسی'; $chip.State = 1 }
+                'Fixed'  { $chip.ValueOk = 'اصلاح شد'; $chip.State = 1 }
+                'DryRun' { $chip.State = 4 }
+                'None'   { $chip.State = 3 }
+                'Warn'   { $chip.ValueWarn = 'خطا در خواندن'; $chip.State = 4 }
+                default  { $chip.State = 0 }
+            }
+            [System.Windows.Forms.Application]::DoEvents()
+        }
     } catch { }
 }
 
@@ -150,7 +185,7 @@ function Initialize-UiRuntime {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch { }
-    if (-not ('NetMindUI.Palette' -as [type])) {
+    if (-not ('NetmendUI.Palette' -as [type])) {
         $csPath = Join-Path $PSScriptRoot 'UiControls.cs'
         if ($PSVersionTable.PSEdition -eq 'Core') {
             # PowerShell 7 (.NET): the default reference set omits WinForms/Drawing, so pass the .NET
@@ -168,7 +203,7 @@ function Initialize-UiRuntime {
             Add-Type -Path $csPath -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll') -ErrorAction Stop
         }
     }
-    [NetMindUI.Native]::EnableDpiAwareness()
+    [NetmendUI.Native]::EnableDpiAwareness()
 }
 
 function Initialize-UiFonts {
@@ -213,16 +248,18 @@ function New-UiChip {
         [string]$Code,
         [string]$ValueOk,
         [string]$ValueFail,
+        [string]$ValueWarn = '',
         [System.Drawing.Font]$CaptionFont,
         [System.Drawing.Font]$ValueFont,
         [System.Drawing.Font]$CodeFont
     )
-    $chip = New-Object NetMindUI.MetricChip
+    $chip = New-Object NetmendUI.MetricChip
     $chip.Caption = $Caption
     $chip.Code = $Code
     $chip.ValuePending = 'در انتظار بررسی'
     $chip.ValueOk = $ValueOk
     $chip.ValueFail = $ValueFail
+    $chip.ValueWarn = $ValueWarn
     $chip.CaptionFont = $CaptionFont
     $chip.ValueFont = $ValueFont
     $chip.CodeFont = $CodeFont
@@ -244,25 +281,23 @@ function Invoke-UiLayout {
         $script:UiBrandBar.SetBounds(0, 0, $W, [int][Math]::Round(84 * $s))
     }
 
-    $statusY = [int][Math]::Round(92 * $s)
-    $statusH = [int][Math]::Round(168 * $s)
+    $statusY = [int][Math]::Round(96 * $s)
+    $statusH = [int][Math]::Round(160 * $s)
     if ($script:UiStatusCard) {
         $script:UiStatusCard.SetBounds($pad, $statusY, $contentW, $statusH)
     }
 
     $chipsY = $statusY + $statusH + $gap
     $chipH = [int][Math]::Round(92 * $s)
-    $chipW = [int][Math]::Floor(($contentW - 2 * $gap) / 3)
-    $chipDirect = $script:UiChips['Direct']
-    $chipSystem = $script:UiChips['System']
-    $chipDns = $script:UiChips['Dns']
-    # RTL reading order: direct connection at the right, then system path, then DNS at the left.
-    if ($chipDirect) { $chipDirect.SetBounds($W - $pad - $chipW, $chipsY, $chipW, $chipH) }
-    if ($chipSystem) { $chipSystem.SetBounds($W - $pad - $chipW - $gap - $chipW, $chipsY, $chipW, $chipH) }
-    if ($chipDns) {
-        $dnsW = $contentW - 2 * ($chipW + $gap)
-        if ($dnsW -lt $chipW) { $dnsW = $chipW }
-        $chipDns.SetBounds($pad, $chipsY, $dnsW, $chipH)
+    $chipW = [int][Math]::Floor(($contentW - 3 * $gap) / 4)
+    # RTL reading order from the right: direct connection, system path, DNS, then OpenCode at the left.
+    $chipKeys = @('Direct', 'System', 'Dns', 'OpenCode')
+    for ($i = 0; $i -lt $chipKeys.Count; $i++) {
+        $chip = $script:UiChips[$chipKeys[$i]]
+        if (-not $chip) { continue }
+        $chipX = $W - $pad - $chipW - $i * ($chipW + $gap)
+        if ($i -eq ($chipKeys.Count - 1)) { $chipX = $pad }
+        $chip.SetBounds($chipX, $chipsY, $chipW, $chipH)
     }
 
     $logY = $chipsY + $chipH + $gap
@@ -283,10 +318,10 @@ function Invoke-UiLayout {
         if ($script:UiLogView) { $script:UiLogView.SetBounds($lp, $boxY, $innerW, $boxH) }
     }
 
-    $pW = [int][Math]::Round(204 * $s)
+    $pW = [int][Math]::Round(232 * $s)
     $sW = [int][Math]::Round(132 * $s)
-    $gW = [int][Math]::Round(88 * $s)
-    $bGap = [int][Math]::Round(10 * $s)
+    $gW = [int][Math]::Round(108 * $s)
+    $bGap = [int][Math]::Round(12 * $s)
     $x = $W - $pad
     if ($script:UiPrimaryButton) {
         $x -= $pW
@@ -307,26 +342,27 @@ function Show-MainWindow {
     Initialize-UiFonts
 
     $fontWordmark = New-UiFont -Family 'Vazirmatn Bold' -Size 18
-    $fontBrandSub = New-UiFont -Family 'Vazirmatn' -Size 9
+    $fontBrandSub = New-UiFont -Family 'Vazirmatn' -Size 9.25
     $fontVersion = New-UiFont -Family 'Consolas' -Size 8.75 -Fallback 'Consolas'
-    $fontPrivacy = New-UiFont -Family 'Vazirmatn Medium' -Size 8.5
-    $fontTitle = New-UiFont -Family 'Vazirmatn SemiBold' -Size 15
-    $fontDetail = New-UiFont -Family 'Vazirmatn' -Size 9.75
-    $fontBadge = New-UiFont -Family 'Vazirmatn Medium' -Size 8.25
-    $fontPercent = New-UiFont -Family 'Consolas' -Size 8.5 -Fallback 'Consolas'
-    $fontChipCaption = New-UiFont -Family 'Vazirmatn Medium' -Size 9.25
-    $fontChipValue = New-UiFont -Family 'Vazirmatn SemiBold' -Size 11
-    $fontChipCode = New-UiFont -Family 'Consolas' -Size 7.5 -Fallback 'Consolas'
+    $fontPrivacy = New-UiFont -Family 'Vazirmatn Medium' -Size 9
+    $fontTitle = New-UiFont -Family 'Vazirmatn SemiBold' -Size 15.5
+    $fontDetail = New-UiFont -Family 'Vazirmatn' -Size 10
+    $fontBadge = New-UiFont -Family 'Vazirmatn Medium' -Size 8.75
+    $fontPercent = New-UiFont -Family 'Consolas' -Size 8.75 -Fallback 'Consolas'
+    $fontChipCaption = New-UiFont -Family 'Vazirmatn Medium' -Size 9.75
+    $fontChipValue = New-UiFont -Family 'Vazirmatn SemiBold' -Size 11.25
+    $fontChipCode = New-UiFont -Family 'Consolas' -Size 8 -Fallback 'Consolas'
     $fontLogTitle = New-UiFont -Family 'Vazirmatn SemiBold' -Size 10
-    $fontSmall = New-UiFont -Family 'Vazirmatn' -Size 8.5
+    $fontSmall = New-UiFont -Family 'Vazirmatn' -Size 9
     $fontButton = New-UiFont -Family 'Vazirmatn SemiBold' -Size 9.75
-    $fontLog = New-UiFont -Family 'Vazirmatn' -Size 9
+    $fontLog = New-UiFont -Family 'Vazirmatn' -Size 9.25
+    $fontKey = New-UiFont -Family 'Consolas' -Size 7.75 -Fallback 'Consolas'
 
-    $pageColor = [NetMindUI.Palette]::Page
-    $cardColor = [NetMindUI.Palette]::Card
+    $pageColor = [NetmendUI.Palette]::Page
+    $cardColor = [NetmendUI.Palette]::Card
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'NetMind — تعمیر خودکار اینترنت'
+    $form.Text = 'Netmend — تعمیر خودکار اینترنت'
     $form.RightToLeft = [System.Windows.Forms.RightToLeft]::No
     $form.RightToLeftLayout = $false
     $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
@@ -335,7 +371,7 @@ function Show-MainWindow {
     $form.KeyPreview = $true
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
 
-    $iconPath = Join-Path (Join-Path $script:AssetsDir 'brand') 'netmind.ico'
+    $iconPath = Join-Path (Join-Path $script:AssetsDir 'brand') 'netmend.ico'
     if (Test-Path -LiteralPath $iconPath) {
         try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch { }
     }
@@ -350,55 +386,58 @@ function Show-MainWindow {
     } catch { $scale = 1.0 }
     if ($scale -lt 1.0) { $scale = 1.0 }
     $script:UiScale = $scale
-    [NetMindUI.Gfx]::Scale = [single]$scale
+    [NetmendUI.Gfx]::Scale = [single]$scale
 
     $form.ClientSize = New-Object System.Drawing.Size([int][Math]::Round(980 * $scale), [int][Math]::Round(700 * $scale))
 
     # ---- Brand bar ----
-    $brand = New-Object NetMindUI.BrandBar
+    $brand = New-Object NetmendUI.BrandBar
     $brand.WordmarkFont = $fontWordmark
     $brand.SubtitleFont = $fontBrandSub
     $brand.MonoFont = $fontVersion
     $brand.PrivacyFont = $fontPrivacy
-    $brand.Subtitle = 'عیب‌یابی و تعمیر خودکار اتصال اینترنت'
+    $brand.Subtitle = 'تعمیر خودکار اینترنت ویندوز و پروکسی OpenCode'
     $brand.VersionText = 'v' + $script:AppVersion
     $brand.PrivacyText = 'بدون ارسال اطلاعات به بیرون'
     $form.Controls.Add($brand)
     $script:UiBrandBar = $brand
 
     # ---- Status hero card ----
-    $statusCard = New-Object NetMindUI.StatusCard
+    $statusCard = New-Object NetmendUI.StatusCard
     $statusCard.TitleFont = $fontTitle
     $statusCard.DetailFont = $fontDetail
     $statusCard.BadgeFont = $fontBadge
     $statusCard.PercentFont = $fontPercent
-    $statusCard.Title = 'در حال آماده‌سازی...'
+    $statusCard.Title = 'در حال آماده‌سازی…'
     $statusCard.Detail = ''
     $statusCard.Badge = 'در حال بررسی'
     $statusCard.Progress = 0
     $form.Controls.Add($statusCard)
     $script:UiStatusCard = $statusCard
 
-    # ---- Three connectivity checks ----
+    # ---- Four checks: connectivity (three) and OpenCode proxy settings ----
     $chipDirect = New-UiChip -Caption 'اتصال مستقیم' -Code 'DIRECT' -ValueOk 'برقرار' -ValueFail 'ناموفق' -CaptionFont $fontChipCaption -ValueFont $fontChipValue -CodeFont $fontChipCode
-    $chipSystem = New-UiChip -Caption 'مسیر تنظیمات سیستم' -Code 'SYSTEM' -ValueOk 'برقرار' -ValueFail 'ناموفق' -CaptionFont $fontChipCaption -ValueFont $fontChipValue -CodeFont $fontChipCode
+    $chipSystem = New-UiChip -Caption 'مسیر سیستم' -Code 'SYSTEM' -ValueOk 'برقرار' -ValueFail 'ناموفق' -CaptionFont $fontChipCaption -ValueFont $fontChipValue -CodeFont $fontChipCode
     $chipDns = New-UiChip -Caption 'حل نام دامنه' -Code 'DNS' -ValueOk 'سالم' -ValueFail 'ناموفق' -CaptionFont $fontChipCaption -ValueFont $fontChipValue -CodeFont $fontChipCode
+    $chipOpenCode = New-UiChip -Caption 'OpenCode' -Code 'PROXY' -ValueOk 'سالم' -ValueFail 'ناموفق' -ValueWarn 'نیاز به اصلاح' -CaptionFont $fontChipCaption -ValueFont $fontChipValue -CodeFont $fontChipCode
+    $chipOpenCode.ValueNeutral = 'پیدا نشد'
     $form.Controls.Add($chipDirect)
     $form.Controls.Add($chipSystem)
     $form.Controls.Add($chipDns)
-    $script:UiChips = @{ Direct = $chipDirect; System = $chipSystem; Dns = $chipDns }
+    $form.Controls.Add($chipOpenCode)
+    $script:UiChips = @{ Direct = $chipDirect; System = $chipSystem; Dns = $chipDns; OpenCode = $chipOpenCode }
 
     # ---- Live log card ----
-    $logCard = New-Object NetMindUI.RoundedPanel
+    $logCard = New-Object NetmendUI.RoundedPanel
     $logCard.FillColor = $cardColor
-    $logCard.BorderColor = [NetMindUI.Palette]::Hairline
-    $logCard.CornerRadius = 18
+    $logCard.BorderColor = [NetmendUI.Palette]::Hairline
+    $logCard.CornerRadius = 16
     $logCard.BackColor = $pageColor
 
     $lblLogTitle = New-Object System.Windows.Forms.Label
     $lblLogTitle.Text = 'گزارش زنده'
     $lblLogTitle.Font = $fontLogTitle
-    $lblLogTitle.ForeColor = [NetMindUI.Palette]::TextPrimary
+    $lblLogTitle.ForeColor = [NetmendUI.Palette]::TextPrimary
     $lblLogTitle.BackColor = $cardColor
     $lblLogTitle.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
     # With RightToLeft = Yes, Label mirrors TextAlign; MiddleLeft draws at the visual right edge.
@@ -408,13 +447,13 @@ function Show-MainWindow {
     $lblLogMeta = New-Object System.Windows.Forms.Label
     $lblLogMeta.Text = 'ذخیرهٔ خودکار در پوشهٔ گزارش‌ها'
     $lblLogMeta.Font = $fontSmall
-    $lblLogMeta.ForeColor = [NetMindUI.Palette]::TextMuted
+    $lblLogMeta.ForeColor = [NetmendUI.Palette]::TextMuted
     $lblLogMeta.BackColor = $cardColor
     $lblLogMeta.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
     $lblLogMeta.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
     $lblLogMeta.AutoSize = $false
 
-    $logView = New-Object NetMindUI.LogView
+    $logView = New-Object NetmendUI.LogView
     $logView.TextFont = $fontLog
     $logView.BackColor = $cardColor
     $logView.TabIndex = 3
@@ -430,15 +469,17 @@ function Show-MainWindow {
     $script:UiLogView = $logView
 
     # ---- Footer actions ----
-    $btnPrimary = New-Object NetMindUI.PillButton
+    $btnPrimary = New-Object NetmendUI.PillButton
     $btnPrimary.StyleKind = 0
     $btnPrimary.CornerRadius = 10
     $btnPrimary.Text = 'تشخیص و تعمیر خودکار'
     $btnPrimary.Font = $fontButton
+    $btnPrimary.Hint = 'F5'
+    $btnPrimary.HintFont = $fontKey
     $btnPrimary.BackColor = $pageColor
     $btnPrimary.TabIndex = 0
 
-    $btnLogs = New-Object NetMindUI.PillButton
+    $btnLogs = New-Object NetmendUI.PillButton
     $btnLogs.StyleKind = 1
     $btnLogs.CornerRadius = 10
     $btnLogs.Text = 'پوشهٔ گزارش‌ها'
@@ -446,11 +487,13 @@ function Show-MainWindow {
     $btnLogs.BackColor = $pageColor
     $btnLogs.TabIndex = 1
 
-    $btnClose = New-Object NetMindUI.PillButton
+    $btnClose = New-Object NetmendUI.PillButton
     $btnClose.StyleKind = 2
     $btnClose.CornerRadius = 10
     $btnClose.Text = 'بستن'
     $btnClose.Font = $fontButton
+    $btnClose.Hint = 'Esc'
+    $btnClose.HintFont = $fontKey
     $btnClose.BackColor = $pageColor
     $btnClose.TabIndex = 2
 
@@ -472,6 +515,10 @@ function Show-MainWindow {
     $tip.SetToolTip($btnLogs, 'باز کردن پوشهٔ گزارش‌ها (Ctrl+L)')
     $tip.SetToolTip($btnClose, 'بستن پنجره (Esc)')
     $tip.SetToolTip($logView, 'پیمایش با چرخ ماوس؛ کپی کل گزارش با Ctrl+C')
+    $tip.SetToolTip($chipDirect, 'آزمایش اتصال مستقیم به اینترنت، بدون عبور از پروکسی تنظیمات سیستم')
+    $tip.SetToolTip($chipSystem, 'آزمایش اتصال از مسیر عادی ویندوز؛ همان مسیری که مرورگرها و برنامه‌ها استفاده می‌کنند')
+    $tip.SetToolTip($chipDns, 'آزمایش تبدیل نام دامنه‌ها به نشانی IP؛ خرابی DNS یعنی نام سایت‌ها پیدا نمی‌شود')
+    $tip.SetToolTip($chipOpenCode, 'پروکسی ذخیره‌شده در تنظیمات OpenCode؛ اگر به پورت مرده اشاره کند حذف می‌شود و با پروکسی فعال یا اتصال مستقیم هماهنگ می‌گردد')
     $script:UiToolTip = $tip
 
     # ---- Behaviour ----
@@ -532,7 +579,7 @@ function Show-MainWindow {
         try {
             $f = $script:UiForm
             if ($f) {
-                try { [NetMindUI.Native]::StyleWindow($f.Handle) } catch { }
+                try { [NetmendUI.Native]::StyleWindow($f.Handle) } catch { }
             }
             if ($script:NoAutoRun) {
                 if ($script:UiAutoTimer) { $script:UiAutoTimer.Stop() }
@@ -561,11 +608,11 @@ function Show-MainWindow {
     Invoke-UiLayout
 
     if ($script:NoAutoRun) {
-        Set-UiStatus -Text 'آمادهٔ بررسی' -Detail 'برای شروع، دکمهٔ «تشخیص و تعمیر خودکار» را بزنید. تنظیمات پروکسی، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها بررسی می‌شود.' -Kind 'Info' -Progress 0 -Badge 'آماده'
+        Set-UiStatus -Text 'آمادهٔ بررسی' -Detail 'برای شروع، دکمهٔ «تشخیص و تعمیر خودکار» را بزنید. تنظیمات پروکسی ویندوز و OpenCode، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها بررسی می‌شود.' -Kind 'Info' -Progress 0 -Badge 'آماده'
     } else {
-        Set-UiStatus -Text 'در حال شروع بررسی...' -Detail 'تنظیمات پروکسی، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها بررسی می‌شود.' -Kind 'Info' -Progress 5 -Badge 'در حال بررسی'
+        Set-UiStatus -Text 'در حال شروع بررسی…' -Detail 'تنظیمات پروکسی ویندوز و OpenCode، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها بررسی می‌شود.' -Kind 'Info' -Progress 5 -Badge 'در حال بررسی'
     }
-    [void]$script:UiBuffer.Add('NetMind تنظیمات پروکسی، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها را بررسی می‌کند.')
+    [void]$script:UiBuffer.Add('Netmend تنظیمات پروکسی ویندوز و OpenCode، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها را بررسی می‌کند.')
     Update-UiLog
 
     [void][System.Windows.Forms.Application]::Run($form)

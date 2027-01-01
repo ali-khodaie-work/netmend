@@ -1,5 +1,5 @@
 @echo off
-rem Double-click uninstaller: removes NetMind shortcuts and program files (logs are kept).
+rem Double-click uninstaller: removes Netmend shortcuts and program files (logs are kept).
 setlocal
 chcp 65001 >nul
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0Uninstall.ps1" %*

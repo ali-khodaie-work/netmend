@@ -221,8 +221,8 @@ function Invoke-AdminTaskBatch {
 function Invoke-AdminBatch {
     param([string[]]$Tasks)
     $id = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ([Guid]::NewGuid().ToString('N').Substring(0, 8))
-    $reqPath = Join-Path $env:TEMP ("netmind-req-$id.json")
-    $resPath = Join-Path $env:TEMP ("netmind-res-$id.json")
+    $reqPath = Join-Path $env:TEMP ("netmend-req-$id.json")
+    $resPath = Join-Path $env:TEMP ("netmend-res-$id.json")
     $reqObj = [ordered]@{ Tasks = @($Tasks); CreatedAt = (Get-Date).ToString('o') }
     try {
         [IO.File]::WriteAllText($reqPath, ($reqObj | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))

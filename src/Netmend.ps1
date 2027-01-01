@@ -10,8 +10,8 @@
 )
 
 $ErrorActionPreference = 'Continue'
-$script:AppName = 'NetMind'
-$script:AppVersion = '2.0.0'
+$script:AppName = 'Netmend'
+$script:AppVersion = '2.1.0'
 $script:NoGui = [bool]$NoGui
 $script:DryRun = [bool]$DryRun
 $script:NoAutoRun = [bool]$NoAuto
@@ -22,10 +22,10 @@ if ($Version) {
 }
 
 # Data root holds logs and backups. It can be redirected for development/tests.
-if ([string]::IsNullOrWhiteSpace($env:NETMIND_HOME)) {
-    $script:AppRoot = Join-Path $env:LOCALAPPDATA 'NetMind'
+if ([string]::IsNullOrWhiteSpace($env:NETMEND_HOME)) {
+    $script:AppRoot = Join-Path $env:LOCALAPPDATA 'Netmend'
 } else {
-    $script:AppRoot = $env:NETMIND_HOME
+    $script:AppRoot = $env:NETMEND_HOME
 }
 $script:EntryScript = $PSCommandPath
 $script:BackupDir = Join-Path $script:AppRoot 'backups'
@@ -62,6 +62,7 @@ $script:ListenerPortsTime = [DateTime]::MinValue
 . (Join-Path $PSScriptRoot 'Diagnostics.ps1')
 . (Join-Path $PSScriptRoot 'Repair.ps1')
 . (Join-Path $PSScriptRoot 'Admin.ps1')
+. (Join-Path $PSScriptRoot 'OpenCode.ps1')
 
 if ($AdminTask) {
     $script:NoGui = $true
@@ -85,7 +86,7 @@ if ($AdminTask) {
 if ($NoGui) {
     $summary = Invoke-RepairWorkflow
     try {
-        [Console]::Out.WriteLine(("SUMMARY exit={0} systemOk={1} dnsOk={2} directOk={3} changedUser={4} adminFix={5} remaining={6}" -f $summary.ExitCode, $summary.SystemOk, $summary.DnsOk, $summary.DirectOk, $summary.ChangedUser, $summary.AdminFix, (@($summary.RemainingTasks) -join ',')))
+        [Console]::Out.WriteLine(("SUMMARY exit={0} systemOk={1} dnsOk={2} directOk={3} changedUser={4} adminFix={5} remaining={6} opencode={7}" -f $summary.ExitCode, $summary.SystemOk, $summary.DnsOk, $summary.DirectOk, $summary.ChangedUser, $summary.AdminFix, (@($summary.RemainingTasks) -join ','), $summary.OpenCodeStatus))
     } catch { }
     exit ([int]$summary.ExitCode)
 }
@@ -99,8 +100,8 @@ try {
     try { Write-Log ("FATAL GUI exception: " + $_.Exception.Message) 'WARN' } catch { }
     try {
         [System.Windows.Forms.MessageBox]::Show(
-            ("خطا در اجرای NetMind:`r`n" + $_.Exception.Message + "`r`n`r`nگزارش‌ها: " + $script:LogDir),
-            'NetMind',
+            ("خطا در اجرای Netmend:`r`n" + $_.Exception.Message + "`r`n`r`nگزارش‌ها: " + $script:LogDir),
+            'Netmend',
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Error,
             [System.Windows.Forms.MessageBoxDefaultButton]::Button1,

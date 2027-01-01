@@ -36,18 +36,18 @@ function Invoke-RepairWorkflow {
         if ($script:DryRun) { Add-Report 'حالت آزمایشی (DryRun): هیچ تنظیمی تغییر داده نمی‌شود و پنجرهٔ UAC نمایش داده نمی‌شود.' }
 
         # Phase 1: lightweight local diagnostics and non-admin cleanup.
-        Set-UiStatus -Text 'در حال بررسی تنظیمات پروکسی و VPN...' -Detail 'پاک‌سازی جامانده‌های غیرفعال: پروکسی کاربر، اتصال‌ها، PAC و متغیرهای محیطی' -Kind 'Info' -Progress 10
+        Set-UiStatus -Text 'در حال بررسی تنظیمات پروکسی و VPN…' -Detail 'پاک‌سازی جامانده‌های غیرفعال: پروکسی کاربر، اتصال‌ها، PAC و متغیرهای محیطی' -Kind 'Info' -Progress 10
         Write-InitialDiagnostics
 
-        $changedUser = $false
+        $windowsChanged = $false
         $envChanged = $false
 
-        if (Repair-OrphanV2RayCores) { $changedUser = $true }
-        if (Fix-TopLevelProxy) { $changedUser = $true }
-        if (Repair-ConnectionBlobs) { $changedUser = $true }
-        if (Repair-ProxyEnv -Scope 'User') { $changedUser = $true; $envChanged = $true }
+        if (Repair-OrphanV2RayCores) { $windowsChanged = $true }
+        if (Fix-TopLevelProxy) { $windowsChanged = $true }
+        if (Repair-ConnectionBlobs) { $windowsChanged = $true }
+        if (Repair-ProxyEnv -Scope 'User') { $windowsChanged = $true; $envChanged = $true }
 
-        if ($changedUser) {
+        if ($windowsChanged) {
             if (-not $script:DryRun) {
                 Invoke-WinInetRefresh
                 if ($envChanged) { Send-EnvironmentChange }
@@ -59,8 +59,35 @@ function Invoke-RepairWorkflow {
             Add-Report 'در تنظیمات پروکسی کاربر، تنظیمات اتصال‌ها و متغیرهای محیطیِ کاربر، موردی برای تعمیر پیدا نشد.'
         }
 
+        # OpenCode stores proxy variables for its background service in service.json.
+        Set-UiStatus -Text 'در حال بررسی تنظیمات پروکسی OpenCode…' -Detail 'هماهنگ‌کردن پروکسی ذخیره‌شدهٔ OpenCode با اتصال فعلی' -Kind 'Info' -Progress 30
+        $openCode = Repair-OpenCodeProxy
+        $openCodeStatus = [string]$openCode.Status
+        $openCodeChanged = [bool]$openCode.Changed
+        if ($openCode.Message) {
+            if ($openCodeStatus -eq 'error') { Add-Report $openCode.Message 'WARN' } else { Add-Report $openCode.Message }
+        }
+        Write-Log ("OpenCode result: status={0} changed={1} backup={2}" -f $openCodeStatus, $openCodeChanged, $openCode.BackupPath)
+        try {
+            switch ($openCodeStatus) {
+                'fixed' { Set-UiOpenCode -State 'Fixed' }
+                'ok' { Set-UiOpenCode -State 'Ok' }
+                'clean' { Set-UiOpenCode -State 'Clean' }
+                'dryrun-update' { Set-UiOpenCode -State 'DryRun' }
+                'dryrun-clear' { Set-UiOpenCode -State 'DryRun' }
+                'notfound' { Set-UiOpenCode -State 'None' }
+                'noconfig' { Set-UiOpenCode -State 'None' }
+                default { Set-UiOpenCode -State 'Warn' }
+            }
+        } catch { }
+
+        $changedUser = ($windowsChanged -or $openCodeChanged)
+        # In dry-run, OpenCode reports an issue it would fix without touching the file; treat it as a finding
+        # for the dry-run summary even though nothing changed on disk.
+        $openCodeWouldChange = ($openCodeStatus -eq 'dryrun-update' -or $openCodeStatus -eq 'dryrun-clear')
+
         # Phase 2: verify real connectivity (direct + normal Windows system path + DNS).
-        Set-UiStatus -Text 'در حال آزمایش اتصال اینترنت...' -Detail 'بررسی اتصال مستقیم، مسیر عادی سیستم و حل نام دامنه‌ها' -Kind 'Info' -Progress 48
+        Set-UiStatus -Text 'در حال آزمایش اتصال اینترنت…' -Detail 'بررسی اتصال مستقیم، مسیر عادی سیستم و حل نام دامنه‌ها' -Kind 'Info' -Progress 48
         $snap = Get-ConnectivitySnapshot
         $directOk = [bool]$snap.Direct.Ok
         $systemOk = [bool]$snap.System.Ok
@@ -100,7 +127,7 @@ function Invoke-RepairWorkflow {
                     Add-Report ("پس از آزمایش مجدد، این اصلاح تکمیلی لازم شد: {0}" -f $taskSummary)
                 }
                 Add-Report 'اگر پنجرهٔ کنترل حساب کاربری (UAC) نمایش داده شد، برای اجازهٔ اصلاح، Yes را انتخاب کنید.'
-                Set-UiStatus -Text 'در انتظار تأیید دسترسی مدیر (UAC)...' -Detail ("برای: " + $taskSummary) -Kind 'Info' -Progress 64
+                Set-UiStatus -Text 'در انتظار تأیید دسترسی مدیر (UAC)…' -Detail ("برای: " + $taskSummary) -Kind 'Info' -Progress 64
                 $admin = Invoke-AdminBatch -Tasks $newTasks
                 $anyAdminRun = $true
                 foreach ($t in $newTasks) { [void]$attempted.Add([string]$t) }
@@ -129,7 +156,7 @@ function Invoke-RepairWorkflow {
                     Add-Report 'بخش اصلاح عمیق نتیجه‌ای برنگرداند؛ وضعیت دوباره آزمایش می‌شود.' 'WARN'
                 }
 
-                Set-UiStatus -Text 'در حال آزمایش مجدد اتصال...' -Detail 'بررسی نتیجهٔ اصلاحات سطح سیستم' -Kind 'Info' -Progress 82
+                Set-UiStatus -Text 'در حال آزمایش مجدد اتصال…' -Detail 'بررسی نتیجهٔ اصلاحات سطح سیستم' -Kind 'Info' -Progress 82
                 Start-Sleep -Milliseconds 650
                 Reset-ListenerSnapshot
                 $snap = Get-ConnectivitySnapshot
@@ -146,26 +173,35 @@ function Invoke-RepairWorkflow {
         $remSummary = ''
         if ($hasRemaining) { $remSummary = Get-AdminTaskPersianSummary -Tasks @($remaining | ForEach-Object { [string]$_ }) }
 
-        $anyFix = ($changedUser -or $anyAdminFix)
+        $windowsFix = ($windowsChanged -or $anyAdminFix)
+        $anyFix = ($windowsFix -or $openCodeChanged)
         $activeVpnExpected = $false
         try { $activeVpnExpected = Test-ActiveVpnExpected } catch { }
 
         $exitCode = 1
         $finalKind = 'Warn'
+        $finalBadge = ''
         if ($systemOk -and $dnsOk -and -not $hasRemaining) {
             $exitCode = 0
             $finalKind = 'Ok'
             if ($script:DryRun) {
-                if ($changedUser) {
+                if ($changedUser -or $openCodeWouldChange) {
                     $title = 'حالت آزمایشی: تنظیم خرابی پیدا شد که باید اصلاح شود'
                     $detail = 'در حالت آزمایشی هیچ تغییری اعمال نشد؛ برای اصلاح، ابزار را بدون حالت آزمایشی اجرا کنید.'
+                    $finalKind = 'Warn'
+                    $finalBadge = 'نیاز به اصلاح'
                 } else {
                     $title = 'وضعیت اینترنت سالم است (حالت آزمایشی)'
                     $detail = 'هیچ جامانده‌ای نیاز به اصلاح ندارد و اتصال از مسیر تنظیمات سیستم برقرار است.'
                 }
             } elseif ($anyFix) {
-                $title = 'مشکل اینترنت برطرف شد'
-                $detail = 'تنظیمات خراب پاک‌سازی شد و اتصال اینترنت از مسیر سیستم دوباره برقرار است.'
+                if ($windowsFix) {
+                    $title = 'مشکل اینترنت برطرف شد'
+                    $detail = 'تنظیمات خراب پاک‌سازی شد و اتصال اینترنت از مسیر سیستم دوباره برقرار است.'
+                } else {
+                    $title = 'تنظیمات پروکسی OpenCode اصلاح شد'
+                    $detail = 'پروکسی جامانده یا ناهماهنگ OpenCode با اتصال فعلی هماهنگ شد و اتصال اینترنت از مسیر سیستم برقرار است.'
+                }
             } else {
                 $title = 'اینترنت سالم است'
                 $detail = 'هیچ تنظیم خرابی پیدا نشد؛ اتصال اینترنت از مسیر سیستم برقرار است.'
@@ -222,20 +258,22 @@ function Invoke-RepairWorkflow {
 
         Add-Report ("نتیجهٔ نهایی: {0}" -f $title)
         Add-Report ([string]$detail)
-        Set-UiStatus -Text $title -Detail $detail -Kind $finalKind -Progress 100
-        Write-Log ("FINAL: exit={0} title={1} directOk={2} systemOk={3} dnsOk={4} changedUser={5} adminFix={6} remaining={7}" -f $exitCode, $title, $directOk, $systemOk, $dnsOk, $changedUser, $anyAdminFix, ($remaining -join ','))
+        Set-UiStatus -Text $title -Detail $detail -Kind $finalKind -Progress 100 -Badge $finalBadge
+        Write-Log ("FINAL: exit={0} title={1} directOk={2} systemOk={3} dnsOk={4} changedUser={5} adminFix={6} remaining={7} opencode={8}" -f $exitCode, $title, $directOk, $systemOk, $dnsOk, $changedUser, $anyAdminFix, ($remaining -join ','), $openCodeStatus)
 
         $summary = [PSCustomObject]@{
-            ExitCode       = $exitCode
-            Title          = $title
-            Detail         = $detail
-            DirectOk       = $directOk
-            SystemOk       = $systemOk
-            DnsOk          = $dnsOk
-            ChangedUser    = $changedUser
-            AdminFix       = $anyAdminFix
-            RemainingTasks = @($remaining)
-            DryRun         = [bool]$script:DryRun
+            ExitCode        = $exitCode
+            Title           = $title
+            Detail          = $detail
+            DirectOk        = $directOk
+            SystemOk        = $systemOk
+            DnsOk           = $dnsOk
+            ChangedUser     = $changedUser
+            AdminFix        = $anyAdminFix
+            OpenCodeStatus  = $openCodeStatus
+            OpenCodeChanged = $openCodeChanged
+            RemainingTasks  = @($remaining)
+            DryRun          = [bool]$script:DryRun
         }
     } catch {
         $errText = $_.Exception.Message
@@ -243,16 +281,18 @@ function Invoke-RepairWorkflow {
         try { Add-Report ("خطای غیرمنتظره در اجرای ابزار: " + $errText) 'WARN' } catch { }
         try { Set-UiStatus -Text 'خطای غیرمنتظره' -Detail $errText -Kind 'Error' -Progress 0 } catch { }
         $summary = [PSCustomObject]@{
-            ExitCode       = 2
-            Title          = 'خطای غیرمنتظره'
-            Detail         = $errText
-            DirectOk       = $false
-            SystemOk       = $false
-            DnsOk          = $false
-            ChangedUser    = $false
-            AdminFix       = $false
-            RemainingTasks = @()
-            DryRun         = [bool]$script:DryRun
+            ExitCode        = 2
+            Title           = 'خطای غیرمنتظره'
+            Detail          = $errText
+            DirectOk        = $false
+            SystemOk        = $false
+            DnsOk           = $false
+            ChangedUser     = $false
+            AdminFix        = $false
+            OpenCodeStatus  = 'error'
+            OpenCodeChanged = $false
+            RemainingTasks  = @()
+            DryRun          = [bool]$script:DryRun
         }
     } finally {
         $script:Busy = $false

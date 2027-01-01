@@ -1,4 +1,4 @@
-// NetMind UI controls: owner-drawn WinForms controls for the dark, right-to-left interface.
+// Netmend UI controls: owner-drawn WinForms controls for the dark, right-to-left interface.
 // Kept C# 5 compatible because Windows PowerShell 5.1 compiles it with the .NET Framework compiler.
 using System;
 using System.Collections.Generic;
@@ -8,7 +8,7 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace NetMindUI
+namespace NetmendUI
 {
     public static class Palette
     {
@@ -21,7 +21,7 @@ namespace NetMindUI
         public static readonly Color LogBg = Color.FromArgb(8, 13, 20);
         public static readonly Color TextPrimary = Color.FromArgb(238, 240, 245);
         public static readonly Color TextSecondary = Color.FromArgb(165, 173, 188);
-        public static readonly Color TextMuted = Color.FromArgb(124, 135, 153);
+        public static readonly Color TextMuted = Color.FromArgb(134, 145, 163);
         public static readonly Color Accent = Color.FromArgb(91, 157, 255);
         public static readonly Color AccentSoft = Color.FromArgb(127, 180, 255);
         public static readonly Color Ok = Color.FromArgb(76, 195, 138);
@@ -134,10 +134,14 @@ namespace NetMindUI
         private int cornerRadius = 10;
         private bool hovering = false;
         private bool pressing = false;
+        private string hint = "";
+        private Font hintFont;
 
         // 0 = primary, 1 = secondary, 2 = ghost
         public int StyleKind { get { return styleKind; } set { styleKind = value; Invalidate(); } }
         public int CornerRadius { get { return cornerRadius; } set { cornerRadius = value; Invalidate(); } }
+        public string Hint { get { return hint; } set { hint = value ?? ""; Invalidate(); } }
+        public Font HintFont { get { return hintFont; } set { hintFont = value; Invalidate(); } }
 
         public PillButton()
         {
@@ -270,19 +274,58 @@ namespace NetMindUI
             }
 
             TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.RightToLeft | TextFormatFlags.NoPrefix;
-            Rectangle textRect = new Rectangle(Gfx.Px(10), (pressing && Enabled) ? Gfx.Px(1) : 0, Width - Gfx.Px(20), Height);
+            int textLeft = Gfx.Px(10);
+            int textRight = Width - Gfx.Px(10);
+
+            // Keyboard shortcut keycap on the trailing (left) edge in the RTL layout.
+            if (!string.IsNullOrEmpty(hint) && hintFont != null && Enabled)
+            {
+                Size hs = TextRenderer.MeasureText(g, hint, hintFont, new Size(Gfx.Px(80), Gfx.Px(30)), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                int kh = Gfx.Px(22);
+                int kw = hs.Width + Gfx.Px(12);
+                int kx = Gfx.Px(12);
+                int ky = (Height - kh) / 2;
+                RectangleF krect = new RectangleF(kx, ky, kw, kh);
+                Color kb;
+                Color kborder;
+                Color kfg;
+                if (styleKind == 0)
+                {
+                    kb = Gfx.Blend(fg, bg, 0.10);
+                    kborder = Gfx.Blend(fg, bg, 0.26);
+                    kfg = fg;
+                }
+                else
+                {
+                    kb = Color.FromArgb(24, 35, 47);
+                    kborder = Palette.HairlineStrong;
+                    kfg = Palette.TextSecondary;
+                }
+                using (GraphicsPath kp = Gfx.RoundRect(krect, Gfx.Pxf(5)))
+                {
+                    using (SolidBrush kbBrush = new SolidBrush(kb)) g.FillPath(kbBrush, kp);
+                    using (Pen kpPen = new Pen(kborder, 1f)) g.DrawPath(kpPen, kp);
+                }
+                Rectangle ktr = new Rectangle((int)krect.X, (int)krect.Y, (int)krect.Width, (int)krect.Height);
+                TextRenderer.DrawText(g, hint, hintFont, ktr, kfg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                textLeft = kx + kw + Gfx.Px(6);
+            }
+
+            Rectangle textRect = new Rectangle(textLeft, (pressing && Enabled) ? Gfx.Px(1) : 0, Math.Max(Gfx.Px(10), textRight - textLeft), Height);
             TextRenderer.DrawText(g, Text, Font, textRect, fg, flags);
         }
     }
 
     public class MetricChip : Control
     {
-        private int state = 0; // 0 pending, 1 ok, 2 fail
+        private int state = 0; // 0 pending, 1 ok, 2 fail, 3 neutral (not applicable), 4 warn
         private string caption = "";
         private string code = "";
         private string valuePending = "";
         private string valueOk = "";
         private string valueFail = "";
+        private string valueNeutral = "";
+        private string valueWarn = "";
         private Font captionFont;
         private Font valueFont;
         private Font codeFont;
@@ -293,6 +336,8 @@ namespace NetMindUI
         public string ValuePending { get { return valuePending; } set { valuePending = value ?? ""; Invalidate(); } }
         public string ValueOk { get { return valueOk; } set { valueOk = value ?? ""; Invalidate(); } }
         public string ValueFail { get { return valueFail; } set { valueFail = value ?? ""; Invalidate(); } }
+        public string ValueNeutral { get { return valueNeutral; } set { valueNeutral = value ?? ""; Invalidate(); } }
+        public string ValueWarn { get { return valueWarn; } set { valueWarn = value ?? ""; Invalidate(); } }
         public Font CaptionFont { get { return captionFont; } set { captionFont = value; Invalidate(); } }
         public Font ValueFont { get { return valueFont; } set { valueFont = value; Invalidate(); } }
         public Font CodeFont { get { return codeFont; } set { codeFont = value; Invalidate(); } }
@@ -312,7 +357,7 @@ namespace NetMindUI
 
             int pad = Gfx.Px(16);
             RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            using (GraphicsPath path = Gfx.RoundRect(rect, Gfx.Pxf(14)))
+            using (GraphicsPath path = Gfx.RoundRect(rect, Gfx.Pxf(12)))
             {
                 using (SolidBrush b = new SolidBrush(Palette.Surface)) g.FillPath(b, path);
                 using (Pen p = new Pen(Palette.Hairline, 1f)) g.DrawPath(p, path);
@@ -321,13 +366,14 @@ namespace NetMindUI
             TextFormatFlags rtlRight = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
             TextFormatFlags ltrLeft = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
 
-            int top = Gfx.Px(14);
-            int captionH = Gfx.Px(22);
-            int codeW = Gfx.Px(64);
-            Rectangle capRect = new Rectangle(pad, top, Width - pad * 2 - codeW - Gfx.Px(8), captionH);
+            int top = Gfx.Px(12);
+            int captionH = Gfx.Px(24);
+            int codeW = Gfx.Px(48);
+            // RTL: the code sits at the left padding, the caption is flush with the right padding.
+            Rectangle capRect = new Rectangle(pad + codeW + Gfx.Px(8), top, Math.Max(Gfx.Px(20), Width - pad * 2 - codeW - Gfx.Px(8)), captionH);
             if (captionFont != null) TextRenderer.DrawText(g, caption, captionFont, capRect, Palette.TextSecondary, rtlRight);
 
-            Rectangle codeRect = new Rectangle(pad, top + Gfx.Px(1), codeW, captionH);
+            Rectangle codeRect = new Rectangle(pad, top, codeW, captionH);
             if (codeFont != null) TextRenderer.DrawText(g, code, codeFont, codeRect, Palette.TextMuted, ltrLeft);
 
             string valueText = valuePending;
@@ -345,9 +391,21 @@ namespace NetMindUI
                 dot = Palette.Fail;
                 valueColor = Palette.Fail;
             }
+            else if (state == 3)
+            {
+                valueText = valueNeutral;
+                dot = Color.FromArgb(112, 124, 143);
+                valueColor = Palette.TextSecondary;
+            }
+            else if (state == 4)
+            {
+                valueText = valueWarn;
+                dot = Palette.Warn;
+                valueColor = Palette.Warn;
+            }
 
-            int valueTop = Gfx.Px(46);
-            int valueH = Gfx.Px(30);
+            int valueTop = Gfx.Px(48);
+            int valueH = Gfx.Px(28);
             int dotSize = Gfx.Px(8);
             int dotX = Width - pad - dotSize;
             int dotY = valueTop + (valueH - dotSize) / 2;
@@ -465,7 +523,7 @@ namespace NetMindUI
             Color sem = Gfx.StateColor(state);
 
             RectangleF card = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            using (GraphicsPath path = Gfx.RoundRect(card, 18f * s))
+            using (GraphicsPath path = Gfx.RoundRect(card, 16f * s))
             {
                 using (SolidBrush b = new SolidBrush(Palette.Card)) g.FillPath(b, path);
                 using (Pen p = new Pen(Palette.Hairline, 1f)) g.DrawPath(p, path);
@@ -473,14 +531,21 @@ namespace NetMindUI
 
             int padX = Gfx.Px(24);
             int top = Gfx.Px(20);
-            int rowH = Gfx.Px(30);
+            int rowH = Gfx.Px(32);
 
-            // Status dot, right side of the first row.
-            int dotSize = Gfx.Px(10);
-            int dotX = Width - padX - dotSize;
-            int dotY = top + (rowH - dotSize) / 2;
-            using (SolidBrush db = new SolidBrush(sem)) g.FillEllipse(db, dotX, dotY, dotSize, dotSize);
-
+            // Status indicator, right side of the first row: a quiet ring with a solid core.
+            int ringSize = Gfx.Px(16);
+            int dotSize = Gfx.Px(8);
+            int ringX = Width - padX - ringSize;
+            int ringY = top + (rowH - ringSize) / 2;
+            using (Pen rp = new Pen(Gfx.Blend(sem, Palette.Card, 0.45), Gfx.Pxf(1.5f)))
+            {
+                g.DrawEllipse(rp, ringX, ringY, ringSize, ringSize);
+            }
+            using (SolidBrush db = new SolidBrush(sem))
+            {
+                g.FillEllipse(db, ringX + (ringSize - dotSize) / 2f, ringY + (ringSize - dotSize) / 2f, dotSize, dotSize);
+            }
             TextFormatFlags rtlRow = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
             TextFormatFlags centered = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
@@ -489,9 +554,9 @@ namespace NetMindUI
             if (!string.IsNullOrEmpty(badge) && badgeFont != null)
             {
                 Size bs = TextRenderer.MeasureText(g, badge, badgeFont, new Size(Gfx.Px(600), Gfx.Px(60)), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                int bw = bs.Width + Gfx.Px(22);
+                int bw = bs.Width + Gfx.Px(24);
                 int bh = Gfx.Px(28);
-                RectangleF br = new RectangleF(padX, top + Gfx.Px(1), bw, bh);
+                RectangleF br = new RectangleF(padX, top + (rowH - bh) / 2f, bw, bh);
                 using (GraphicsPath bp = Gfx.RoundRect(br, 8f * s))
                 using (SolidBrush bb = new SolidBrush(Gfx.Blend(sem, Palette.Card, 0.13)))
                 {
@@ -504,14 +569,14 @@ namespace NetMindUI
 
             // Title.
             int titleLeft = padX + badgeReserve;
-            int titleRight = dotX - Gfx.Px(12);
+            int titleRight = ringX - Gfx.Px(12);
             Rectangle titleRect = new Rectangle(titleLeft, top, Math.Max(Gfx.Px(20), titleRight - titleLeft), rowH);
             if (titleFont != null) TextRenderer.DrawText(g, title, titleFont, titleRect, Palette.TextPrimary, rtlRow);
 
             // Detail, two lines at the standard window size.
-            int detailTop = top + Gfx.Px(38);
+            int detailTop = top + rowH + Gfx.Px(8);
             int barY = Height - Gfx.Px(26);
-            int detailH = Math.Max(Gfx.Px(24), barY - Gfx.Px(14) - detailTop);
+            int detailH = Math.Max(Gfx.Px(24), barY - Gfx.Px(12) - detailTop);
             if (detailFont != null && !string.IsNullOrEmpty(detail))
             {
                 TextFormatFlags detailFlags = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
@@ -586,10 +651,17 @@ namespace NetMindUI
             Gfx.Configure(g);
             g.Clear(Palette.Page);
 
-            int padX = Gfx.Px(28);
+            int padX = Gfx.Px(24);
             int markSize = Gfx.Px(48);
             int markX = Width - padX - markSize;
             int markY = (Height - markSize) / 2;
+
+            // Hairline that anchors the brand row to the same edges as the cards below.
+            using (Pen hp = new Pen(Palette.Hairline, 1f))
+            {
+                float hy = Height - Gfx.Pxf(1f);
+                g.DrawLine(hp, padX, hy, Width - padX, hy);
+            }
 
             RectangleF tile = new RectangleF(markX + 0.5f, markY + 0.5f, markSize - 1f, markSize - 1f);
             using (GraphicsPath tp = Gfx.RoundRect(tile, markSize * 0.24f))
@@ -623,9 +695,9 @@ namespace NetMindUI
 
             int textRight = markX - Gfx.Px(14);
             int textWidth = Math.Min(Gfx.Px(420), Math.Max(Gfx.Px(120), textRight - padX - Gfx.Px(170)));
-            Rectangle wordRect = new Rectangle(textRight - textWidth, Gfx.Px(11), textWidth, Gfx.Px(34));
-            if (wordmarkFont != null) TextRenderer.DrawText(g, "NetMind", wordmarkFont, wordRect, Palette.TextPrimary, ltrRight);
-            Rectangle subRect = new Rectangle(textRight - textWidth, Gfx.Px(44), textWidth, Gfx.Px(22));
+            Rectangle wordRect = new Rectangle(textRight - textWidth, Gfx.Px(12), textWidth, Gfx.Px(32));
+            if (wordmarkFont != null) TextRenderer.DrawText(g, "Netmend", wordmarkFont, wordRect, Palette.TextPrimary, ltrRight);
+            Rectangle subRect = new Rectangle(textRight - textWidth, Gfx.Px(44), textWidth, Gfx.Px(24));
             if (subtitleFont != null) TextRenderer.DrawText(g, subtitle, subtitleFont, subRect, Palette.TextSecondary, rtlRight);
 
             // Left cluster: version, then a quiet local-only privacy note.
@@ -685,7 +757,7 @@ namespace NetMindUI
 
         private int PadX { get { return Gfx.Px(16); } }
         private int PadTop { get { return Gfx.Px(12); } }
-        private int ScrollReserve { get { return Gfx.Px(22); } }
+        private int ScrollReserve { get { return Gfx.Px(24); } }
         private int ViewHeight { get { return Math.Max(0, Height - PadTop * 2); } }
         private int GeomMax { get { return Math.Max(0, contentHeight - ViewHeight); } }
 
@@ -766,7 +838,7 @@ namespace NetMindUI
             {
                 return Palette.Warn;
             }
-            return Color.FromArgb(196, 206, 220);
+            return Palette.TextSecondary;
         }
 
         private void Relayout()
@@ -971,8 +1043,9 @@ namespace NetMindUI
             g.Clear(Palette.Card);
 
             float s = Gfx.Scale;
+            // The terminal well is nearly square (6px) inside the 16px card; corners step down, never up.
             RectangleF box = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            using (GraphicsPath path = Gfx.RoundRect(box, 12f * s))
+            using (GraphicsPath path = Gfx.RoundRect(box, 6f * s))
             {
                 using (SolidBrush b = new SolidBrush(Palette.LogBg)) g.FillPath(b, path);
                 Color border = (Focused && ShowFocusCues) ? Palette.AccentSoft : Palette.Hairline;

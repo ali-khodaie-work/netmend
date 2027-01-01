@@ -1,14 +1,14 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs NetMind for the current user and creates Desktop / Start Menu shortcuts.
+    Installs Netmend for the current user and creates Desktop / Start Menu shortcuts.
 
 .DESCRIPTION
-    Copies src\ and assets\ to %LOCALAPPDATA%\NetMind\app, then creates "NetMind" shortcuts.
+    Copies src\ and assets\ to %LOCALAPPDATA%\Netmend\app, then creates "Netmend" shortcuts.
     No administrator rights are required and nothing outside the current user profile is touched.
 
 .PARAMETER InstallDir
-    Application folder. Default: %LOCALAPPDATA%\NetMind\app
+    Application folder. Default: %LOCALAPPDATA%\Netmend\app
 
 .PARAMETER NoDesktopShortcut
     Skip creating the Desktop shortcut.
@@ -17,7 +17,7 @@
     Skip creating the Start Menu shortcut.
 
 .PARAMETER NoLaunch
-    Do not start NetMind after installation.
+    Do not start Netmend after installation.
 #>
 [CmdletBinding()]
 param(
@@ -32,14 +32,14 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
 $sourceSrc = Join-Path $repoRoot 'src'
 $sourceAssets = Join-Path $repoRoot 'assets'
-$entrySource = Join-Path $sourceSrc 'NetMind.ps1'
+$entrySource = Join-Path $sourceSrc 'Netmend.ps1'
 
 if (-not (Test-Path -LiteralPath $entrySource -PathType Leaf)) {
     throw "فایل‌های برنامه در کنار Install.ps1 پیدا نشد: $entrySource"
 }
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-    $InstallDir = Join-Path $env:LOCALAPPDATA 'NetMind\app'
+    $InstallDir = Join-Path $env:LOCALAPPDATA 'Netmend\app'
 }
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 $repoFull = [IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
@@ -59,25 +59,25 @@ function Copy-AppTree {
 }
 
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$entry = Join-Path $InstallDir 'src\NetMind.ps1'
-$icon = Join-Path $InstallDir 'assets\brand\netmind.ico'
+$entry = Join-Path $InstallDir 'src\Netmend.ps1'
+$icon = Join-Path $InstallDir 'assets\brand\netmend.ico'
 $shortcutArgs = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + $entry + '"'
 
-function New-NetMindShortcut {
+function New-NetmendShortcut {
     param([string]$LnkPath)
     $dir = Split-Path -Parent $LnkPath
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $ws = New-Object -ComObject WScript.Shell
     # WScript.Shell cannot save directly to a Unicode filename, so save under an ASCII temp name
     # in the same folder and rename it with .NET (which fully supports Unicode paths).
-    $tmp = Join-Path $dir ('netmind-tmp-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.lnk')
+    $tmp = Join-Path $dir ('netmend-tmp-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.lnk')
     try {
         $sc = $ws.CreateShortcut($tmp)
         $sc.TargetPath = $psExe
         $sc.Arguments = $shortcutArgs
         $sc.WorkingDirectory = $InstallDir
         $sc.IconLocation = $icon + ',0'
-        $sc.Description = 'NetMind — تشخیص و تعمیر خودکار اختلال‌های اینترنت ناشی از پروکسی و VPNهای جامانده'
+        $sc.Description = 'Netmend — تشخیص و تعمیر خودکار اختلال‌های اینترنت ناشی از پروکسی و VPNهای جامانده'
         $sc.WindowStyle = 1
         $sc.Save()
         if (Test-Path -LiteralPath $LnkPath) { Remove-Item -LiteralPath $LnkPath -Force }
@@ -87,7 +87,7 @@ function New-NetMindShortcut {
     }
 }
 
-Write-Output 'در حال نصب NetMind...'
+Write-Output 'در حال نصب Netmend...'
 
 if ($installFull -ieq $repoFull) {
     Write-Output 'برنامه از همین پوشه اجرا می‌شود؛ کپی فایل‌ها لازم نیست.'
@@ -104,30 +104,30 @@ $made = @()
 if (-not $NoDesktopShortcut) {
     $desktop = [Environment]::GetFolderPath('Desktop')
     if ($desktop) {
-        $lnk = Join-Path $desktop 'NetMind.lnk'
-        New-NetMindShortcut -LnkPath $lnk
+        $lnk = Join-Path $desktop 'Netmend.lnk'
+        New-NetmendShortcut -LnkPath $lnk
         $made += $lnk
     }
 }
 if (-not $NoStartMenuShortcut) {
     $programs = [Environment]::GetFolderPath('Programs')
     if ($programs) {
-        $lnk = Join-Path $programs 'NetMind.lnk'
-        New-NetMindShortcut -LnkPath $lnk
+        $lnk = Join-Path $programs 'Netmend.lnk'
+        New-NetmendShortcut -LnkPath $lnk
         $made += $lnk
     }
 }
 foreach ($m in $made) { Write-Output ("میان‌بر ساخته شد: " + $m) }
 
-$dataRoot = if ([string]::IsNullOrWhiteSpace($env:NETMIND_HOME)) { Join-Path $env:LOCALAPPDATA 'NetMind' } else { $env:NETMIND_HOME }
+$dataRoot = if ([string]::IsNullOrWhiteSpace($env:NETMEND_HOME)) { Join-Path $env:LOCALAPPDATA 'Netmend' } else { $env:NETMEND_HOME }
 Write-Output ("پوشهٔ گزارش‌ها و نسخه‌های پشتیبان: " + $dataRoot)
-Write-Output 'نصب کامل شد. برای اجرا، میان‌بر NetMind را باز کنید.'
+Write-Output 'نصب کامل شد. برای اجرا، میان‌بر Netmend را باز کنید.'
 
 if (-not $NoLaunch) {
     try {
         Start-Process -FilePath $psExe -ArgumentList $shortcutArgs -WorkingDirectory $InstallDir | Out-Null
-        Write-Output 'NetMind اجرا شد.'
+        Write-Output 'Netmend اجرا شد.'
     } catch {
-        Write-Output ("اجرای خودکار ناموفق بود؛ میان‌بر NetMind را دستی باز کنید: " + $_.Exception.Message)
+        Write-Output ("اجرای خودکار ناموفق بود؛ میان‌بر Netmend را دستی باز کنید: " + $_.Exception.Message)
     }
 }

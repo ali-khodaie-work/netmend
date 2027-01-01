@@ -1,13 +1,13 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Removes the NetMind shortcuts and installed program files for the current user.
+    Removes the Netmend shortcuts and installed program files for the current user.
 
 .DESCRIPTION
-    Logs and backup files in %LOCALAPPDATA%\NetMind (logs, backups) are kept unless -PurgeData is given.
+    Logs and backup files in %LOCALAPPDATA%\Netmend (logs, backups) are kept unless -PurgeData is given.
 
 .PARAMETER InstallDir
-    Application folder. Default: %LOCALAPPDATA%\NetMind\app
+    Application folder. Default: %LOCALAPPDATA%\Netmend\app
 
 .PARAMETER PurgeData
     Also delete the logs and backups folders.
@@ -21,7 +21,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-    $InstallDir = Join-Path $env:LOCALAPPDATA 'NetMind\app'
+    $InstallDir = Join-Path $env:LOCALAPPDATA 'Netmend\app'
 }
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
@@ -29,7 +29,7 @@ $removed = @()
 foreach ($name in @('Desktop', 'Programs')) {
     $folder = [Environment]::GetFolderPath($name)
     if (-not $folder) { continue }
-    $lnk = Join-Path $folder 'NetMind.lnk'
+    $lnk = Join-Path $folder 'Netmend.lnk'
     if (Test-Path -LiteralPath $lnk) {
         Remove-Item -LiteralPath $lnk -Force
         $removed += $lnk
@@ -41,11 +41,11 @@ if (Test-Path -LiteralPath $InstallDir) {
         Remove-Item -LiteralPath $InstallDir -Recurse -Force
         $removed += $InstallDir
     } catch {
-        Write-Output ("حذف پوشهٔ برنامه ناموفق بود؛ اگر NetMind باز است آن را ببندید و دوباره تلاش کنید: " + $_.Exception.Message)
+        Write-Output ("حذف پوشهٔ برنامه ناموفق بود؛ اگر Netmend باز است آن را ببندید و دوباره تلاش کنید: " + $_.Exception.Message)
     }
 }
 
-$dataRoot = if ([string]::IsNullOrWhiteSpace($env:NETMIND_HOME)) { Join-Path $env:LOCALAPPDATA 'NetMind' } else { $env:NETMIND_HOME }
+$dataRoot = if ([string]::IsNullOrWhiteSpace($env:NETMEND_HOME)) { Join-Path $env:LOCALAPPDATA 'Netmend' } else { $env:NETMEND_HOME }
 if ($PurgeData) {
     foreach ($sub in @('logs', 'backups')) {
         $p = Join-Path $dataRoot $sub
@@ -57,7 +57,7 @@ if ($PurgeData) {
 }
 
 if ($removed.Count -eq 0) {
-    Write-Output 'موردی برای حذف پیدا نشد؛ NetMind نصب نشده بود.'
+    Write-Output 'موردی برای حذف پیدا نشد؛ Netmend نصب نشده بود.'
 } else {
     foreach ($r in $removed) { Write-Output ("حذف شد: " + $r) }
 }

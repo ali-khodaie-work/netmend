@@ -321,18 +321,18 @@ function Remove-ProxyEnvVar {
 
 function Send-EnvironmentChange {
     try {
-        if (-not ('NetMind.NativeMethods' -as [type])) { Invoke-WinInetRefresh }
+        if (-not ('Netmend.NativeMethods' -as [type])) { Invoke-WinInetRefresh }
         $res = [UIntPtr]::Zero
-        [void][NetMind.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$res)
+        [void][Netmend.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$res)
     } catch { Write-Log "Environment broadcast warning: $($_.Exception.Message)" 'WARN' }
 }
 
 function Invoke-WinInetRefresh {
-    if (-not ('NetMind.NativeMethods' -as [type])) {
+    if (-not ('Netmend.NativeMethods' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-namespace NetMind {
+namespace Netmend {
     public static class NativeMethods {
         [DllImport("wininet.dll", SetLastError = true)]
         public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
@@ -343,10 +343,10 @@ namespace NetMind {
 '@ -ErrorAction SilentlyContinue
     }
     try {
-        [void][NetMind.NativeMethods]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0)
-        [void][NetMind.NativeMethods]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0)
+        [void][Netmend.NativeMethods]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0)
+        [void][Netmend.NativeMethods]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0)
         $res = [UIntPtr]::Zero
-        [void][NetMind.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Internet Settings', 2, 1000, [ref]$res)
+        [void][Netmend.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Internet Settings', 2, 1000, [ref]$res)
     } catch { Write-Log "WinINet refresh warning: $($_.Exception.Message)" 'WARN' }
 }
 
