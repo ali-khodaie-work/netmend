@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| 2.x (including 2.1.x) | Yes |
+| 2.x (including 2.2.x) | Yes |
 | < 2.0 | No |
 
 ## Reporting a vulnerability
@@ -30,6 +30,14 @@ Please do not publish a proof of concept before a fix is available.
   `%LOCALAPPDATA%\Netmend`, and OpenCode's `service.json` (by default
   `%USERPROFILE%\.config\opencode\service.json`; overridable with
   `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME` or `NETMEND_OPENCODE_DIR`).
+- On **every** run (including opening the app) Netmend intentionally purges
+  all old Windows proxy settings: user WinINET `ProxyServer`/`ProxyEnable`/
+  `AutoConfigURL`, every connection blob under `Connections`, and user proxy
+  environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `FTP_PROXY`,
+  `SOCKS_PROXY`, `WS_PROXY`, `WSS_PROXY` and lowercase forms). Proxy variables
+  inherited from the launching shell are cleared in the Netmend process only,
+  never in the parent shell. `NO_PROXY`, bypass lists, blob trailing bytes and
+  the AutoDetect bit are preserved.
 - For OpenCode, only proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`,
   `ALL_PROXY`, `FTP_PROXY` and their lowercase spellings) inside `env` are
   changed. The service `password`, `NO_PROXY`/`no_proxy`, unrelated fields,
@@ -37,13 +45,16 @@ Please do not publish a proof of concept before a fix is available.
   backed up to `%LOCALAPPDATA%\Netmend\backups\opencode-service-<stamp>.json`
   before any change, the rewritten JSON is validated in memory and in a
   temporary file before it replaces the original, and any failure leaves the
-  original file untouched.
+  original file untouched. A candidate proxy is accepted only after a real
+  HTTP probe confirms it forwards traffic; candidates include WinINET, WinHTTP,
+  inherited environment variables and listening loopback ports.
 - After a real OpenCode change, Netmend may run `opencode-cli.exe service
   restart` (discovered from the running `--service` process, the Rune CLI
   folder or the desktop app folder) to reload OpenCode's background service.
   This never runs elevated, is skipped in `-DryRun`, and can be disabled with
   `NETMEND_OPENCODE_NO_RESTART=1`. The command arguments are fixed and never
-  include data from `service.json`.
+  include data from `service.json`. A final HTTP probe through the newly
+  persisted proxy is then run and the result is logged/reported.
 - OpenCode's service password is never written to logs or reports, and
   credentials embedded in proxy URLs are masked (`scheme://***@host:port`)
   before any logging.
@@ -52,11 +63,21 @@ Please do not publish a proof of concept before a fix is available.
   temporary JSON request file in `%TEMP%`. The elevated child runs
   `src\Netmend.ps1 -AdminTask` with the same script files that are installed
   under `%LOCALAPPDATA%\Netmend\app`.
-- Admin tasks are limited to: `netsh winhttp reset proxy`, deleting dead
-  loopback proxy environment variables at Machine scope, resetting DNS on
+- Admin tasks are limited to: `netsh winhttp reset proxy` for any non-direct
+  WinHTTP proxy, deleting non-empty proxy environment variables at Machine
+  scope, deleting all `netsh interface portproxy` rules, resetting DNS on
   physical adapters that point to loopback, disabling orphan TUN adapters,
   turning off a stale Windscribe firewall via `windscribe-cli.exe`, and
-  restarting the `WindscribeService` or `ArmanVPNTun` services.
+  restarting the `WindscribeService` or `ArmanVPNTun` services. Active VPN or
+  proxy applications are never killed, and active TUN adapters are not
+  disabled.
+- Restarting `WindscribeService` can relaunch the Windscribe GUI. Netmend
+  records which Windscribe GUI processes already existed before the run/task
+  and closes only newly spawned `Windscribe` GUI processes (`WindscribeService`
+  and `windscribe-cli` are never stopped).
+- Before the first write, Netmend backs up user WinINET settings, machine
+  `Connections` and the `PortProxy` registry key as JSON plus three `.reg`
+  files. If the backup cannot be written, no changes are applied.
 - No downloaded code is executed; Netmend has no auto-update mechanism.
 
 ## Handling untrusted input

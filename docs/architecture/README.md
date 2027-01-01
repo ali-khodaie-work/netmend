@@ -9,7 +9,7 @@
 
 Netmend از سه بخش مستقل تشکیل شده است:
 
-1. **هستهٔ تعمیر (PowerShell 5.1):** ماژول‌های `Common`، `Diagnostics`، `Repair`، `Admin`، `OpenCode` و `Workflow` که منطق تشخیص و اصلاح را انجام می‌دهند و هیچ وابستگی‌ای به رابط گرافیکی ندارند. همهٔ آن‌ها در حالت `-NoGui` نیز کار می‌کنند.
+1. **هستهٔ تعمیر (PowerShell 5.1):** ماژول‌های `Common`، `Diagnostics`، `Cleanup`، `Repair`، `Admin`، `OpenCode` و `Workflow` که منطق تشخیص و اصلاح را انجام می‌دهند و هیچ وابستگی‌ای به رابط گرافیکی ندارند. همهٔ آن‌ها در حالت `-NoGui` نیز کار می‌کنند.
 2. **رابط کاربری (WinForms + C#):** فایل‌های `Ui.ps1` و `UiControls.cs` که پنجرهٔ تیره و راست‌به‌چپ را می‌سازند. رابط فقط از طریق توابع `Set-Ui*` / `Update-UiLog` / `Reset-UiChecks` با هسته ارتباط می‌گیرد و در `-NoGui` این توابع بدون اثر هستند.
 3. **کمک‌کنندهٔ JSON (C#):** فایل `OpenCodeJson.cs` که پارسر و نویسندهٔ JSON مرتب برای فایل `service.json` اوپن‌کد است؛ ترتیب کلیدها، کلیدهای هم‌نام با حروف بزرگ/کوچک (`NO_PROXY` و `no_proxy`) و قالب‌بندی فایل را حفظ می‌کند.
 
@@ -19,10 +19,13 @@ flowchart TD
     Entry -->|-NoGui| Wf["Workflow.ps1<br/>Invoke-RepairWorkflow"]
     Ui -->|دکمه یا F5| Wf
     Wf --> Diag["Diagnostics.ps1<br/>آزمایش اتصال، تشخیص VPN، انتخاب وظایف"]
-    Wf --> Repair["Repair.ps1<br/>اصلاحات سطح کاربر"]
+    Wf --> Cleanup["Cleanup.ps1<br/>پاک‌سازی کامل پروکسی ویندوز"]
+    Wf --> Repair["Repair.ps1<br/>بستن هسته‌های جاماندهٔ V2RayN"]
     Wf --> Common["Common.ps1<br/>رجیستری، پروکسی/PAC، پشتیبان، WinINet"]
     Repair --> Common
+    Cleanup --> Common
     Diag --> Common
+    Admin --> Cleanup
     Wf --> OpenCode["OpenCode.ps1<br/>بررسی و هماهنگ‌سازی پروکسی OpenCode"]
     OpenCode --> OpenCodeJson["OpenCodeJson.cs<br/>خواندن/نوشتن JSON مرتب"]
     OpenCode --> Common
@@ -38,12 +41,13 @@ flowchart TD
 | --- | --- | --- |
 | `src/Netmend.ps1` | نقطهٔ ورود | مسیر داده‌ها (`%LOCALAPPDATA%\Netmend` یا `NETMEND_HOME`)، مسیر assets، بارگذاری ماژول‌ها، حالت‌های `-NoGui`، `-AdminTask`، `-Version` |
 | `src/Common.ps1` | زیرساخت مشترک | نوشتن گزارش، دسترسی رجیستری، تجزیهٔ پروکسی و بلاب اتصال، تشخیص پروکسی/PAC مردهٔ loopback، متغیرهای محیطی، تازه‌سازی WinINet، ساخت پشتیبان |
-| `src/Diagnostics.ps1` | تشخیص | آزمایش اتصال مستقیم/سیستم/DNS، وضعیت Windscribe و آرمان VPN، آداپتورهای TUN، هسته‌های V2RayN، انتخاب وظایف ادمین (`Get-PendingAdminTasks`) |
-| `src/Repair.ps1` | اصلاحات سطح کاربر | پاک‌سازی پروکسی/PAC/بلاب‌ها/متغیرهای محیطی مرده، بستن هسته‌های جاماندهٔ V2RayN؛ همه با احترام به `-DryRun` |
-| `src/Admin.ps1` | اصلاحات سطح سیستم | `Invoke-AdminBatch` (اجرای فرزند با `RunAs`)، `Invoke-AdminTaskBatch` (داخل فرزند)، وظایف WinHTTP، env ماشین، DNS، فایروال Windscribe، TUN جامانده، ری‌استارت سرویس‌ها |
-| `src/OpenCode.ps1` | هماهنگ‌سازی پروکسی OpenCode | یافتن مسیر تنظیمات OpenCode، خواندن `service.json`، پیدا کردن پروکسی فعال فعلی (WinINET ← WinHTTP ← متغیرهای محیطی) با آزمایش واقعی، حذف پروکسی مرده یا به‌روزرسانی به پروکسی فعال، پشتیبان‌گیری، اعتبارسنجی پیش از جایگزینی، پوشاندن رمز در لاگ، راه‌اندازی مجدد سرویس در صورت نیاز |
+| `src/Diagnostics.ps1` | تشخیص | آزمایش اتصال مستقیم/سیستم/DNS، وضعیت Windscribe و آرمان VPN، آداپتورهای TUN، هسته‌های V2RayN، کش نتایج، بستن پنجرهٔ تازه‌بازشدهٔ Windscribe، انتخاب وظایف ادمین (`Get-PendingAdminTasks` و `Get-PendingProxyAdminTasks`) |
+| `src/Cleanup.ps1` | پاک‌سازی کامل پروکسی ویندوز | توابع خالص برنامه‌ریزی/گزارش (`Get-UserProxyCleanupPlan`، `Get-ProxyCleanupReportLines`، `Get-ProxyCleanupLogLines`، `ConvertFrom-PortProxyShowOutput`)، اعمال پاک‌سازی کاربر (`Invoke-UserProxyCleanup`)، پیش‌نمایش ادمین (`Get-ProxyCleanupPreviewLines`)، پاک‌کردن env ارث‌بری‌شده (`Clear-InheritedProxyEnv`) |
+| `src/Repair.ps1` | اصلاحات سطح کاربر | بستن هسته‌های جاماندهٔ V2RayN (بدون کشتن VPN/پروکسی فعال) |
+| `src/Admin.ps1` | اصلاحات سطح سیستم | `Invoke-AdminBatch` (اجرای فرزند با `RunAs`)، `Invoke-AdminTaskBatch` (داخل فرزند)، وظایف WinHTTP (`winhttp_reset`)، env ماشین (`machine_env`)، portproxy (`portproxy_reset`)، DNS، فایروال Windscribe، TUN جامانده، ری‌استارت سرویس‌ها، انتقال خطوط گزارش پاک‌سازی به والد |
+| `src/OpenCode.ps1` | هماهنگ‌سازی پروکسی OpenCode | یافتن مسیر تنظیمات OpenCode، خواندن `service.json`، پیدا کردن پروکسی فعال فعلی (WinINET ← WinHTTP ← env ارث‌بری‌شده ← پورت‌های محلی LISTEN با اولویت پورت‌های رایج) با آزمایش واقعی، حذف پروکسی مرده یا به‌روزرسانی به پروکسی فعال، پشتیبان‌گیری، اعتبارسنجی پیش از جایگزینی، پوشاندن رمز در لاگ، راه‌اندازی مجدد سرویس در صورت نیاز و آزمایش نهایی اتصال |
 | `src/OpenCodeJson.cs` | کمکی JSON برای OpenCode | پارسر/نویسندهٔ C# 5 با حفظ ترتیب کلیدها، کلیدهای هم‌نام با حروف بزرگ/کوچک، مقادیر غیرمرتبط، قالب‌بندی دو-فاصله‌ای و خط‌پایانی؛ سقف عمق تودرتویی |
-| `src/Workflow.ps1` | هماهنگی | توالی «اصلاح کاربر → هماهنگ‌سازی OpenCode → آزمایش → اصلاح ادمین → آزمایش مجدد → نتیجهٔ نهایی»، ساخت `summary` (شامل `opencode=`) و کد خروج |
+| `src/Workflow.ps1` | هماهنگی | توالی «پاک‌کردن env ارث‌بری‌شده → تشخیص اولیه/هسته‌های V2RayN → پاک‌سازی کامل کاربر → آزمایش اتصال → اصلاح ادمین/آزمایش مجدد → هماهنگ‌سازی OpenCode → نتیجهٔ نهایی»، ساخت `summary` (شامل `opencode=` و `proxyCleanup=`) و کد خروج |
 | `src/Ui.ps1` | رابط WinForms | ساخت پنجره، چیدمان دستی مقیاس‌پذیر با DPI، بارگذاری فونت‌ها، به‌روزرسانی وضعیت/چهار شاخص/گزارش، میان‌برها، راهنمای ابزار شاخص‌ها، کلیدهای میان‌بر روی دکمه‌ها |
 | `src/UiControls.cs` | کنترل‌های سفارشی | `Palette`، `Gfx`، `RoundedPanel`، `PillButton` (با کلید میان‌بر)، `MetricChip` (پنج حالت رنگ مقدار)، `StatusCard` (حلقهٔ وضعیت، برچسب مرکزی، نوار پیشرفت)، `BrandBar`، `LogView`، `Native` (DPI و عنوان تیره) |
 | `Install.ps1` / `Uninstall.ps1` | نصب و حذف | کپی `src` و `assets` به `%LOCALAPPDATA%\Netmend\app`، ساخت/حذف میان‌برهای دسکتاپ و Start Menu |
@@ -51,19 +55,19 @@ flowchart TD
 
 ## توالی اجرای بررسی
 
-1. `Invoke-RepairWorkflow` وضعیت `$script:Busy` را تنظیم می‌کند و بافر گزارش رابط را پاک می‌کند.
-2. `Write-InitialDiagnostics` وضعیت اولیه (پورت‌های LISTEN، WinINet، بلاب‌های اتصال، WinHTTP، متغیرهای محیطی، Windscribe، آرمان) را در گزارش ثبت می‌کند.
-3. اصلاحات سطح کاربر اجرا می‌شوند: `Repair-OrphanV2RayCores`، `Fix-TopLevelProxy`، `Repair-ConnectionBlobs`، `Repair-ProxyEnv -Scope User`. اگر تغییری لازم باشد و `DryRun` فعال نباشد: تازه‌سازی WinINet، اطلاع‌رسانی تغییر متغیر محیطی، پاک‌سازی کش DNS و ریست snapshot شنودکننده‌ها.
-4. `Repair-OpenCodeProxy` تنظیمات پروکسی ذخیره‌شدهٔ OpenCode را با اتصال فعلی هماهنگ می‌کند (یا در `-DryRun` فقط گزارش می‌دهد). نتیجه در شاخص OpenCode و فیلد `opencode=` خلاصه ثبت می‌شود؛ در صورت تغییر واقعی، پشتیبان گرفته می‌شود و سرویس در حال اجرا یک بار ری‌استارت می‌شود.
-5. `Get-ConnectivitySnapshot` سه آزمایش مستقل انجام می‌دهد و شاخص‌های رابط به‌روزرسانی می‌شوند.
-6. اگر `DryRun` فعال نباشد، تا دو دور وظایف ادمین بررسی و در صورت وجود، با یک پنجرهٔ UAC اجرا می‌شوند و پس از هر دور اتصال دوباره آزمایش می‌شود.
+1. `Invoke-RepairWorkflow` وضعیت `$script:Busy` و شناسهٔ پنجره‌های Windscribe موجود را ثبت می‌کند، بافر گزارش رابط را پاک می‌کند و `Clear-InheritedProxyEnv` را اجرا می‌کند (فقط پردازش فعلی).
+2. `Write-InitialDiagnostics` وضعیت اولیه (پورت‌های LISTEN، WinINet، بلاب‌های اتصال، WinHTTP، متغیرهای محیطی، Windscribe، آرمان) را با پوشاندن رمز پروکسی در گزارش ثبت می‌کند.
+3. `Repair-OrphanV2RayCores` هسته‌های جاماندهٔ V2RayN را می‌بندد و سپس `Invoke-UserProxyCleanup` پاک‌سازی کامل سطح کاربر (WinINet، PAC، همهٔ بلاب‌ها، env کاربر) را در یک پاس انجام می‌دهد: یک بار پشتیبان، یک تازه‌سازی WinINet، یک اطلاع‌رسانی env و ۱۲۰ میلی‌ثانیه صبر. در `-DryRun` فقط گزارش می‌دهد.
+4. `Get-ConnectivitySnapshot` سه آزمایش مستقل انجام می‌دهد و شاخص‌های رابط به‌روزرسانی می‌شوند.
+5. در `-DryRun` پیش‌نمایش وظایف ادمین با `Get-ProxyCleanupPreviewLines` گزارش می‌شود؛ در اجرای واقعی تا دو دور وظایف ادمین (WinHTTP، env ماشین، portproxy، DNS، Windscribe، TUN، ری‌استارت سرویس‌ها) با UAC اجرا و پس از هر دور اتصال دوباره آزمایش می‌شود. خطوط پاک‌سازی برگشتی از فرزند ادمین در گزارش والد تکرار می‌شوند و در پایان `Stop-NewWindscribeGui` پنجرهٔ تازه‌بازشدهٔ Windscribe را می‌بندد.
+6. `Repair-OpenCodeProxy` تنظیمات پروکسی ذخیره‌شدهٔ OpenCode را با اتصال فعلی هماهنگ می‌کند (در `-DryRun` با `-IgnoreSystemProxy` فقط گزارش می‌دهد)، پشتیبان می‌گیرد، سرویس در حال اجرا را یک بار ری‌استارت می‌کند و اتصال نهایی را آزمایش می‌کند. نتیجه در شاخص OpenCode و فیلد `opencode=` خلاصه ثبت می‌شود.
 7. `Get-PendingAdminTasks` باقی‌مانده‌ها را مشخص می‌کند و بر اساس `systemOk`، `dnsOk`، `remaining`، `activeVpnExpected`، تغییر OpenCode و حالت آزمایشی، عنوان/توضیح/نشان/کد خروج نهایی انتخاب و به رابط و گزارش ارسال می‌شود.
 
 ## مرزهای اعتماد و دسترسی
 
 - **بدون دسترسی مدیر:** همهٔ نوشتن‌ها در `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (و زیرکلید `Connections`)، متغیرهای محیطی کاربر، `%LOCALAPPDATA%\Netmend`، فایل `%USERPROFILE%\.config\opencode\service.json` (فقط متغیرهای پروکسی داخل `env`) و بستن هسته‌های V2RayN که پنجرهٔ V2RayN ندارد.
-- **با دسترسی مدیر:** فقط از طریق `Invoke-AdminBatch`؛ درخواست به‌صورت JSON در `%TEMP%` نوشته می‌شود (`netmend-req-*.json`)، فرزند ارتقایافته `src\Netmend.ps1 -AdminTask` را با همان فایل‌های نصب‌شده اجرا می‌کند و نتیجه در `netmend-res-*.json` برمی‌گردد. فایل‌های موقت در `finally` حذف می‌شوند.
-- **پشتیبان:** `Ensure-Backup` پیش از اولین تغییر، `backup-*.json` و دو فایل `.reg` می‌سازد؛ در صورت خطا، استثنا پرتاب می‌شود تا تغییری بدون پشتیبان اعمال نشود. OpenCode پیش از هر تغییر نسخهٔ پشتیبان خود را در `opencode-service-<تاریخ>.json` ذخیره می‌کند.
+- **با دسترسی مدیر:** فقط از طریق `Invoke-AdminBatch`؛ درخواست به‌صورت JSON در `%TEMP%` نوشته می‌شود (`netmend-req-*.json`)، فرزند ارتقایافته `src\Netmend.ps1 -AdminTask` را با همان فایل‌های نصب‌شده اجرا می‌کند و نتیجه (شامل خطوط گزارش پاک‌سازی) در `netmend-res-*.json` برمی‌گردد. فایل‌های موقت در `finally` حذف می‌شوند.
+- **پشتیبان:** `Ensure-Backup` پیش از اولین تغییر، `backup-*.json` و سه فایل `.reg` (WinINet کاربر، Connections ماشین، PortProxy) می‌سازد؛ در صورت خطا، استثنا پرتاب می‌شود تا تغییری بدون پشتیبان اعمال نشود. OpenCode پیش از هر تغییر نسخهٔ پشتیبان خود را در `opencode-service-<تاریخ>.json` ذخیره می‌کند.
 - **ورودی نامعتمد:** مقادیر رجیستری و خروجی فرمان‌ها فقط به‌عنوان داده پردازش می‌شوند؛ بلاب اتصال پیش از نوشتن دوباره تجزیه و اعتبارسنجی می‌شود. `service.json` با پارسر سخت‌گیرانه و محدود از نظر عمق در `OpenCodeJson.cs` خوانده می‌شود، مقدار پروکسی هرگز اجرا نمی‌شود و فایل جدید پیش از جایگزینی در حافظه و فایل موقت اعتبارسنجی می‌شود. مسیر `EntryScript` از `$PSCommandPath` گرفته می‌شود و در آرگومان‌های نقل‌قول‌شده به فرزند ادمین داده می‌شود.
 - **رمزها:** رمز سرویس OpenCode هرگز در گزارش یا لاگ نوشته نمی‌شود و نام کاربری/رمز داخل آدرس پروکسی پیش از ثبت لاگ پوشانده می‌شود (`scheme://***@host:port`).
 
@@ -97,9 +101,9 @@ flowchart TD
 
 graphify با استخراج ساختاری AST (بدون LLM، `--code-only`) روی ۱۴ فایل کد اجرا شد و گراف زیر را ساخت:
 
-- **۳۰۳ گره، ۶۴۲ یال، ۱۶ جامعه** (۱۲ جامعه در گزارش نمایش داده شده؛ ۴ جامعهٔ کم‌عضو کمتر از ۳ گره پنهان است) — ۸۱٪ روابط استخراج‌شده، ۱۹٪ استنتاجی
-- **گره‌های اصلی:** `LogView` (۳۶ یال)، `Invoke-RepairWorkflow()` (۲۶)، `Write-Log()` (۲۳)، `StatusCard` (۱۹)، `PillButton` (۱۷)، `MetricChip` (۱۶)، `Ensure-Backup()` (۱۵)، `Parser` (۱۲)، `BrandBar` (۱۲)، `Write-InitialDiagnostics()` (۱۲)
-- **جامعه‌ها:** رسم سفارشی و گزارش زنده؛ کمک‌کنندهٔ JSON مرتب برای OpenCode؛ توابع کمکی پروکسی، بلاب‌ها و اصلاحات؛ تشخیص اتصال و اصلاحات ادمین؛ تعمیر پروکسی OpenCode و تست‌ها؛ گردش‌کار CI؛ حالت‌های دکمه؛ چیدمان/وضعیت رابط و اتصال workflow؛ کارت وضعیت و پیشرفت؛ شاخص‌های وضعیت؛ نوار برند؛ پالت رابط و فضای‌نام‌ها؛ interop ویندوز؛ پنل گردگوشه؛ نصب‌کننده؛ حذف‌کننده
+- **۳۲۶ گره، ۷۴۳ یال، ۱۷ جامعه** (۱۳ جامعه در گزارش نمایش داده شده؛ ۴ جامعهٔ کم‌عضو کمتر از ۳ گره پنهان است) — ۷۸٪ روابط استخراج‌شده، ۲۲٪ استنتاجی
+- **گره‌های اصلی:** `LogView` (۳۶ یال)، `Write-Log()` (۲۷)، `Invoke-RepairWorkflow()` (۲۷)، `StatusCard` (۱۹)، `PillButton` (۱۷)، `MetricChip` (۱۶)، `Ensure-Backup()` (۱۶)، `Invoke-UserProxyCleanup()` (۱۵)، `Invoke-AdminTaskBatch()` (۱۳)، `Write-InitialDiagnostics()` (۱۳)
+- **جامعه‌ها:** رسم سفارشی و گزارش زنده؛ کمک‌کنندهٔ JSON مرتب برای OpenCode؛ توابع کمکی پروکسی، بلاب‌ها و اصلاحات؛ تشخیص اتصال و اصلاحات ادمین؛ تعمیر پروکسی OpenCode و تست‌ها؛ گردش‌کار CI؛ حالت‌های دکمه؛ چیدمان/وضعیت رابط و اتصال workflow؛ کارت وضعیت و پیشرفت؛ شاخص‌های وضعیت؛ نوار برند؛ پالت رابط و فضای‌نام‌ها؛ interop ویندوز؛ پنل گردگوشه؛ نصب‌کننده؛ حذف‌کننده؛ ورودی حذف‌کننده
 - **بدون چرخهٔ وابستگی** بین فایل‌ها
 
 بازتولید گزارش (نیازمند نصب `graphifyy` با Python):

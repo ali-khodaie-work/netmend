@@ -518,7 +518,7 @@ function Show-MainWindow {
     $tip.SetToolTip($chipDirect, 'آزمایش اتصال مستقیم به اینترنت، بدون عبور از پروکسی تنظیمات سیستم')
     $tip.SetToolTip($chipSystem, 'آزمایش اتصال از مسیر عادی ویندوز؛ همان مسیری که مرورگرها و برنامه‌ها استفاده می‌کنند')
     $tip.SetToolTip($chipDns, 'آزمایش تبدیل نام دامنه‌ها به نشانی IP؛ خرابی DNS یعنی نام سایت‌ها پیدا نمی‌شود')
-    $tip.SetToolTip($chipOpenCode, 'پروکسی ذخیره‌شده در تنظیمات OpenCode؛ اگر به پورت مرده اشاره کند حذف می‌شود و با پروکسی فعال یا اتصال مستقیم هماهنگ می‌گردد')
+    $tip.SetToolTip($chipOpenCode, 'پروکسی ذخیره‌شده در تنظیمات OpenCode؛ اگر در دسترس نباشد حذف می‌شود و با پروکسی فعال یا اتصال مستقیم هماهنگ می‌گردد')
     $script:UiToolTip = $tip
 
     # ---- Behaviour ----
@@ -608,11 +608,11 @@ function Show-MainWindow {
     Invoke-UiLayout
 
     if ($script:NoAutoRun) {
-        Set-UiStatus -Text 'آمادهٔ بررسی' -Detail 'برای شروع، دکمهٔ «تشخیص و تعمیر خودکار» را بزنید. تنظیمات پروکسی ویندوز و OpenCode، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها بررسی می‌شود.' -Kind 'Info' -Progress 0 -Badge 'آماده'
+        Set-UiStatus -Text 'آمادهٔ بررسی' -Detail 'برای شروع، دکمهٔ «تشخیص و تعمیر خودکار» را بزنید. هر بار اجرا، همهٔ آدرس‌ها و پورت‌های پروکسی قدیمی ویندوز (WinINET، اتصال‌ها، WinHTTP، متغیرهای محیطی و پورت‌پروکسی) پاک می‌شود و تنظیمات OpenCode هم با اتصال فعلی هماهنگ می‌گردد.' -Kind 'Info' -Progress 0 -Badge 'آماده'
     } else {
-        Set-UiStatus -Text 'در حال شروع بررسی…' -Detail 'تنظیمات پروکسی ویندوز و OpenCode، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها بررسی می‌شود.' -Kind 'Info' -Progress 5 -Badge 'در حال بررسی'
+        Set-UiStatus -Text 'در حال شروع بررسی…' -Detail 'پاک‌سازی کامل پروکسی‌های قدیمی ویندوز و هماهنگ‌سازی OpenCode با اتصال فعلی…' -Kind 'Info' -Progress 5 -Badge 'در حال بررسی'
     }
-    [void]$script:UiBuffer.Add('Netmend تنظیمات پروکسی ویندوز و OpenCode، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها را بررسی می‌کند.')
+    [void]$script:UiBuffer.Add('Netmend هر بار همهٔ آدرس‌ها و پورت‌های پروکسی قدیمی ویندوز را پاک می‌کند و تنظیمات OpenCode، اتصال‌ها، WinHTTP، DNS و وضعیت VPNها را بررسی می‌کند.')
     Update-UiLog
 
     [void][System.Windows.Forms.Application]::Run($form)

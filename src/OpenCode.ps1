@@ -45,7 +45,7 @@ function Protect-OpenCodeProxyLog {
     # Hide URL credentials before a proxy value is written to logs or reports.
     param([string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
-    return ($Text -replace '(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@', '$1***@')
+    return (Protect-ProxyCredentials -Text $Text)
 }
 
 function Initialize-OpenCodeJson {
@@ -143,11 +143,30 @@ function Test-OpenCodeProxyProbe {
     }
 }
 
+function Get-OpenCodeLocalProxyCandidates {
+    # Pure ordering helper: common local proxy ports first (V2RayN, Arman, Clash, ...), then any
+    # other listening loopback port. Only ports that are actually listening are returned.
+    param([int[]]$ListeningPorts = @())
+    $common = @(10810, 10809, 10808, 10811, 10820, 10830, 7890, 7891, 7897, 8080, 8118, 8888, 1080, 2080, 20171, 20172, 20808, 20809)
+    $set = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($p in @($ListeningPorts)) { if ($p -gt 0 -and $p -le 65535) { [void]$set.Add([int]$p) } }
+    $urls = New-Object System.Collections.Generic.List[string]
+    foreach ($p in $common) {
+        if ($set.Contains($p)) { $u = 'http://127.0.0.1:{0}' -f $p; if (-not $urls.Contains($u)) { $urls.Add($u) } }
+    }
+    foreach ($p in @($set | Sort-Object)) {
+        $u = 'http://127.0.0.1:{0}' -f $p
+        if (-not $urls.Contains($u)) { $urls.Add($u) }
+    }
+    return @($urls)
+}
+
 function Get-OpenCodeActiveProxy {
     # Finds the proxy the user is connected through right now: the Windows system proxy (WinINET),
-    # the WinHTTP proxy, or proxy variables inherited from the shell that launched Netmend.
+    # the WinHTTP proxy, proxy variables inherited from the shell, or a healthy local proxy
+    # listening on loopback (for example 127.0.0.1:10810 while a VPN client is connected).
     # A candidate is only accepted when the probe confirms it forwards traffic.
-    param([scriptblock]$Probe = $null)
+    param([scriptblock]$Probe = $null, [int[]]$ListeningPorts = $null)
     $probeFn = {
         param([string]$Url)
         if ($Probe) { return [bool](& $Probe $Url) }
@@ -190,6 +209,16 @@ function Get-OpenCodeActiveProxy {
         $val = [Environment]::GetEnvironmentVariable($name)
         if ([string]::IsNullOrWhiteSpace($val)) { continue }
         $info = ConvertTo-OpenCodeProxyUrl -Value $val
+        if ($info -and (& $probeFn $info.Url)) { return $info }
+    }
+
+    $ports = $ListeningPorts
+    if ($null -eq $ports) {
+        $ports = @()
+        try { foreach ($lp in @(Get-ListenerPorts)) { $ports += [int]$lp } } catch { }
+    }
+    foreach ($url in @(Get-OpenCodeLocalProxyCandidates -ListeningPorts $ports)) {
+        $info = ConvertTo-OpenCodeProxyUrl -Value $url
         if ($info -and (& $probeFn $info.Url)) { return $info }
     }
     return $null
@@ -259,17 +288,19 @@ function Repair-OpenCodeProxy {
         [string]$ConfigDir = '',
         [string]$ActiveProxyUrl = '',
         [scriptblock]$Probe = $null,
-        [switch]$NoServiceRestart
+        [switch]$NoServiceRestart,
+        [switch]$IgnoreSystemProxy
     )
     $dry = [bool]$script:DryRun
     $result = [PSCustomObject]@{
-        Status      = 'clean'
-        Changed     = $false
-        Message     = ''
-        OldValues   = @()
-        NewValue    = ''
-        BackupPath  = ''
-        ServiceNote = ''
+        Status       = 'clean'
+        Changed      = $false
+        Message      = ''
+        OldValues    = @()
+        NewValue     = ''
+        BackupPath   = ''
+        ServiceNote  = ''
+        FinalCheckOk = $null
     }
     $state = Get-OpenCodeProxyState -ConfigDir $ConfigDir
     if (-not $state.Found) {
@@ -335,6 +366,10 @@ function Repair-OpenCodeProxy {
             if ($Probe) { $ok = [bool](& $Probe $candidate.Url) } else { $ok = Test-OpenCodeProxyProbe -ProxyUrl $candidate.Url }
             if ($ok) { $activeInfo = $candidate }
         }
+    } elseif ($IgnoreSystemProxy) {
+        # Used by -DryRun: Windows proxy cleanup is only simulated in dry-run, so OpenCode must
+        # evaluate the settings that will exist after the real cleanup (no Windows proxy).
+        $activeInfo = $null
     } else {
         $activeInfo = Get-OpenCodeActiveProxy -Probe $Probe
     }
@@ -489,6 +524,31 @@ function Repair-OpenCodeProxy {
         }
     } else {
         Write-Log 'OpenCode service restart skipped for this run'
+    }
+
+    # Final connectivity check through the proxy that is now persisted for OpenCode.
+    if ($action -eq 'update') {
+        $finalOk = $false
+        if ($Probe) { $finalOk = [bool](& $Probe $activeInfo.Url) } else { $finalOk = [bool](Test-OpenCodeProxyProbe -ProxyUrl $activeInfo.Url) }
+        $result.FinalCheckOk = $finalOk
+        $safeFinal = Protect-OpenCodeProxyLog $activeInfo.Url
+        if ($finalOk) {
+            $result.Message = $result.Message + (' آزمایش نهایی اتصال از طریق پروکسی {0} موفق بود.' -f $safeFinal)
+            Write-Log ('OpenCode final connectivity check via {0}: ok' -f $safeFinal)
+        } else {
+            $result.Message = $result.Message + (' آزمایش نهایی اتصال از طریق پروکسی {0} ناموفق بود؛ اتصال شبکه یا VPN را بررسی کنید.' -f $safeFinal)
+            Write-Log ('OpenCode final connectivity check via {0}: failed' -f $safeFinal) 'WARN'
+        }
+    } elseif (-not $Probe) {
+        $directOk = [bool](Test-DirectInternet)
+        $result.FinalCheckOk = $directOk
+        if ($directOk) {
+            $result.Message = $result.Message + ' آزمایش نهایی اتصال مستقیم موفق بود.'
+            Write-Log 'OpenCode final direct connectivity check: ok'
+        } else {
+            $result.Message = $result.Message + ' آزمایش نهایی اتصال مستقیم ناموفق بود؛ اتصال شبکه یا VPN را بررسی کنید.'
+            Write-Log 'OpenCode final direct connectivity check: failed' 'WARN'
+        }
     }
     return $result
 }

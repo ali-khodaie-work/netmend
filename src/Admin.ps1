@@ -1,8 +1,15 @@
 ﻿# Admin-only repairs (run in an elevated PowerShell child) and UAC launcher
 
 function New-TaskResult {
-    param([string]$Task, [string]$Status, [string]$Message)
-    return [PSCustomObject]@{ Task = $Task; Status = $Status; Message = $Message }
+    param([string]$Task, [string]$Status, [string]$Message, [string[]]$Lines = @())
+    return [PSCustomObject]@{ Task = $Task; Status = $Status; Message = $Message; Lines = @($Lines) }
+}
+
+function Write-ProxyCleanupAdminResult {
+    param($Findings, [string]$Task, [string]$Message)
+    $report = @(Get-ProxyCleanupReportLines -Findings $Findings -DryRun $false)
+    foreach ($line in @(Get-ProxyCleanupLogLines -Findings $Findings -DryRun $false)) { Write-Log $line }
+    return (New-TaskResult -Task $Task -Status 'ok' -Message $Message -Lines $report)
 }
 
 function Restart-WinService {
@@ -26,27 +33,56 @@ function Restart-WinService {
 function Invoke-AdminWinHttpReset {
     $task = 'winhttp_reset'
     $w = Get-WinHttpProxyState
-    if (-not ($w.Ok -and $w.IsDeadLoopback)) {
-        return New-TaskResult -Task $task -Status 'skipped' -Message 'پروکسی WinHTTP سالم بود؛ تغییری لازم نبود.'
+    if (-not ($w.Ok -and -not $w.IsDirect)) {
+        return New-TaskResult -Task $task -Status 'skipped' -Message 'WinHTTP از قبل مستقیم بود؛ تغییری لازم نبود.'
     }
+    $findings = New-ProxyCleanupFindings
+    Add-WinHttpCleanupFindings -Findings $findings -WinHttpState $w
     Ensure-Backup
     $out = (& netsh.exe winhttp reset proxy 2>&1 | Out-String).Trim()
     $code = $LASTEXITCODE
     Write-Log ("netsh winhttp reset proxy exit={0} output={1}" -f $code, $out)
     $w2 = Get-WinHttpProxyState
-    if ($code -eq 0 -and -not $w2.IsDeadLoopback) {
-        return New-TaskResult -Task $task -Status 'ok' -Message 'پروکسی مردهٔ WinHTTP پاک شد.'
+    if ($code -eq 0 -and $w2.Ok -and $w2.IsDirect) {
+        return (Write-ProxyCleanupAdminResult -Findings $findings -Task $task -Message 'پروکسی WinHTTP پاک شد و WinHTTP مستقیم شد.')
     }
     return New-TaskResult -Task $task -Status 'failed' -Message 'پاک‌سازی پروکسی WinHTTP ناموفق بود.'
 }
 
 function Invoke-AdminMachineEnv {
     $task = 'machine_env'
-    $changed = Repair-ProxyEnv -Scope 'Machine'
-    if ($changed) {
-        return New-TaskResult -Task $task -Status 'ok' -Message 'متغیرهای محیطی پروکسیِ سیستم پاک شدند.'
+    $vars = @(Get-ProxyEnvVars -Scope 'Machine' | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.Value) })
+    if ($vars.Count -eq 0) {
+        return New-TaskResult -Task $task -Status 'skipped' -Message 'متغیر محیطی پروکسی در سطح سیستم پیدا نشد.'
     }
-    return New-TaskResult -Task $task -Status 'skipped' -Message 'متغیر پروکسی مرده‌ای در سطح سیستم پیدا نشد.'
+    $findings = New-ProxyCleanupFindings
+    Add-ProxyEnvFindings -Findings $findings -EnvVars $vars -ScopeLabel 'سیستم' -LogScope 'machine'
+    Ensure-Backup
+    foreach ($e in $vars) {
+        Remove-ProxyEnvVar -Name $e.Name -Scope 'Machine'
+        Write-Log ("Machine proxy env var removed: {0}" -f $e.Name)
+    }
+    Send-EnvironmentChange
+    return (Write-ProxyCleanupAdminResult -Findings $findings -Task $task -Message 'متغیرهای محیطی پروکسی سطح سیستم پاک شدند و برای برنامه‌های جدید اعمال می‌شود.')
+}
+
+function Invoke-AdminPortProxyReset {
+    $task = 'portproxy_reset'
+    $rules = @(Get-PortProxyRules)
+    if ($rules.Count -eq 0) {
+        return New-TaskResult -Task $task -Status 'skipped' -Message 'قاعدهٔ پورت‌پروکسی ثبت‌شده‌ای در ویندوز پیدا نشد.'
+    }
+    $findings = New-ProxyCleanupFindings
+    Add-PortProxyCleanupFindings -Findings $findings -Rules $rules
+    Ensure-Backup
+    $out = (& netsh.exe interface portproxy reset 2>&1 | Out-String).Trim()
+    $code = $LASTEXITCODE
+    Write-Log ("netsh interface portproxy reset exit={0} output={1}" -f $code, $out)
+    $left = @(Get-PortProxyRules)
+    if ($code -eq 0 -and $left.Count -eq 0) {
+        return (Write-ProxyCleanupAdminResult -Findings $findings -Task $task -Message ('قاعده‌های پورت‌پروکسی ویندوز پاک شدند ({0} قاعده).' -f $rules.Count))
+    }
+    return New-TaskResult -Task $task -Status 'failed' -Message 'پاک‌سازی قاعده‌های پورت‌پروکسی ویندوز ناموفق بود.'
 }
 
 function Invoke-AdminDnsReset {
@@ -95,25 +131,30 @@ function Invoke-AdminWindscribeCleanup {
         return New-TaskResult -Task $task -Status 'skipped' -Message 'ابزار خط فرمان Windscribe پیدا نشد.'
     }
     Ensure-Backup
-    $cap = Invoke-CapturedProcess -FilePath $cli -Arguments 'firewall off' -TimeoutMs 8000
-    $out = ($cap.StdOut + ' ' + $cap.StdErr).Trim()
-    Write-Log ("windscribe-cli firewall off exit={0} timedOut={1} output: {2}" -f $cap.ExitCode, $cap.TimedOut, $out)
-    Start-Sleep -Seconds 2
-    $ws2 = Get-WindscribeStatus
-    if ($ws2.Ok -and $ws2.Firewall -match '^Off') {
-        return New-TaskResult -Task $task -Status 'ok' -Message 'فایروال جاماندهٔ Windscribe در حالت قطع خاموش شد و مسیر اینترنت آزاد شد.'
-    }
-    if ($ws2.Ok -and -not ($ws2.Connection -match '^(Connected|Connecting)') -and (Get-Service -Name 'WindscribeService' -ErrorAction SilentlyContinue)) {
-        Write-Log 'windscribe-cli firewall off did not take effect; restarting WindscribeService'
-        [void](Restart-WinService -Name 'WindscribeService' -TimeoutSec 10)
-        Start-Sleep -Seconds 3
-        $ws3 = Get-WindscribeStatus
-        if ($ws3.Ok -and $ws3.Firewall -match '^Off') {
-            return New-TaskResult -Task $task -Status 'ok' -Message 'سرویس Windscribe ری‌استارت شد و فایروال جاماندهٔ آن خاموش شد.'
+    $wsGuiBefore = @(Get-WindscribeGuiProcessIds)
+    try {
+        $cap = Invoke-CapturedProcess -FilePath $cli -Arguments 'firewall off' -TimeoutMs 8000
+        $out = ($cap.StdOut + ' ' + $cap.StdErr).Trim()
+        Write-Log ("windscribe-cli firewall off exit={0} timedOut={1} output: {2}" -f $cap.ExitCode, $cap.TimedOut, $out)
+        Start-Sleep -Seconds 2
+        $ws2 = Get-WindscribeStatus
+        if ($ws2.Ok -and $ws2.Firewall -match '^Off') {
+            return New-TaskResult -Task $task -Status 'ok' -Message 'فایروال جاماندهٔ Windscribe در حالت قطع خاموش شد و مسیر اینترنت آزاد شد.'
         }
-        return New-TaskResult -Task $task -Status 'failed' -Message 'فایروال Windscribe خاموش نشد (احتمالاً گزینهٔ Always on در تنظیمات Windscribe فعال است).'
+        if ($ws2.Ok -and -not ($ws2.Connection -match '^(Connected|Connecting)') -and (Get-Service -Name 'WindscribeService' -ErrorAction SilentlyContinue)) {
+            Write-Log 'windscribe-cli firewall off did not take effect; restarting WindscribeService'
+            [void](Restart-WinService -Name 'WindscribeService' -TimeoutSec 10)
+            Start-Sleep -Seconds 3
+            $ws3 = Get-WindscribeStatus
+            if ($ws3.Ok -and $ws3.Firewall -match '^Off') {
+                return New-TaskResult -Task $task -Status 'ok' -Message 'سرویس Windscribe ری‌استارت شد و فایروال جاماندهٔ آن خاموش شد.'
+            }
+            return New-TaskResult -Task $task -Status 'failed' -Message 'فایروال Windscribe خاموش نشد (احتمالاً گزینهٔ Always on در تنظیمات Windscribe فعال است).'
+        }
+        return New-TaskResult -Task $task -Status 'failed' -Message 'خاموش‌کردن فایروال Windscribe ناموفق بود.'
+    } finally {
+        [void](Stop-NewWindscribeGui -ExistingIds $wsGuiBefore)
     }
-    return New-TaskResult -Task $task -Status 'failed' -Message 'خاموش‌کردن فایروال Windscribe ناموفق بود.'
 }
 
 function Invoke-AdminOrphanTun {
@@ -148,11 +189,18 @@ function Invoke-AdminWindscribeServiceRestart {
         return New-TaskResult -Task $task -Status 'skipped' -Message 'سرویس Windscribe در وضعیت قابل ری‌استارت نبود؛ دست‌نخورده ماند.'
     }
     Ensure-Backup
-    if (Restart-WinService -Name 'WindscribeService' -TimeoutSec 10) {
-        Start-Sleep -Seconds 2
-        return New-TaskResult -Task $task -Status 'ok' -Message 'سرویس Windscribe ری‌استارت شد.'
+    $wsGuiBefore = @(Get-WindscribeGuiProcessIds)
+    try {
+        if (Restart-WinService -Name 'WindscribeService' -TimeoutSec 10) {
+            Start-Sleep -Seconds 2
+            return New-TaskResult -Task $task -Status 'ok' -Message 'سرویس Windscribe ری‌استارت شد.'
+        }
+        return New-TaskResult -Task $task -Status 'failed' -Message 'ری‌استارت سرویس Windscribe ناموفق بود.'
+    } finally {
+        # Restarting the service can relaunch the Windscribe GUI; close only a newly opened window.
+        Start-Sleep -Milliseconds 400
+        [void](Stop-NewWindscribeGui -ExistingIds $wsGuiBefore)
     }
-    return New-TaskResult -Task $task -Status 'failed' -Message 'ری‌استارت سرویس Windscribe ناموفق بود.'
 }
 
 function Invoke-AdminArmanTunRestart {
@@ -187,6 +235,7 @@ function Invoke-AdminTaskBatch {
                 switch ([string]$t) {
                     'winhttp_reset' { $res = Invoke-AdminWinHttpReset }
                     'machine_env' { $res = Invoke-AdminMachineEnv }
+                    'portproxy_reset' { $res = Invoke-AdminPortProxyReset }
                     'dns_reset' { $res = Invoke-AdminDnsReset }
                     'windscribe_cleanup' { $res = Invoke-AdminWindscribeCleanup }
                     'orphan_tun' { $res = Invoke-AdminOrphanTun }

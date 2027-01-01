@@ -4,17 +4,23 @@ Thanks for helping improve Netmend! Issues and pull requests are welcome.
 
 ## Ground rules
 
-- Keep the repair logic **conservative**: only touch settings that are proven
-  dead (for example a loopback proxy with no listening socket) and never modify
-  an active VPN or proxy path.
+- Full Windows proxy cleanup on every run is **intentional** (stale WinINET
+  proxy/PAC, all connection blobs, user proxy env vars, and via UAC any
+  non-direct WinHTTP proxy, machine proxy env vars and portproxy rules), because
+  old VPN/proxy addresses and ports break internet access after tunnels close.
+  What must stay conservative: never kill an active VPN/proxy application, never
+  disable an active TUN adapter, and never write outside the scoped keys/tasks.
 - Always take a backup before the first change (`Ensure-Backup`, and for
   OpenCode the `opencode-service-<stamp>.json` backup in `Repair-OpenCodeProxy`),
-  and do not change anything in `-DryRun` mode.
+  and do not change anything in `-DryRun` mode. Dry-run wording must never claim
+  that something was removed.
 - OpenCode changes are limited to proxy variables inside `env` of
   `service.json`. Preserve the service password, `NO_PROXY`/`no_proxy`,
   unrelated fields and variables, key order and formatting; validate before
   replacing the live file; never log the service password or unmasked proxy
-  credentials. Only reuse a proxy that passes a real probe.
+  credentials. Only reuse a proxy that passes a real probe (the final probe
+  after an update is part of the required flow), and include healthy local
+  loopback listeners such as `127.0.0.1:10810` as candidates.
 - Do not add external dependencies. Netmend must keep working with Windows
   PowerShell 5.1 and the .NET Framework that ships with Windows 10/11.
 - Keep the UI right-to-left Persian, dark, flat and calm: one accent blue
@@ -73,6 +79,9 @@ $env:NETMEND_OPENCODE_NO_RESTART = '1'
 - For OpenCode changes, test with an isolated temp config directory and a fake
   probe (`Repair-OpenCodeProxy -ConfigDir ... -Probe ... -NoServiceRestart`);
   do not restart the real OpenCode service from a development run.
+- Windscribe GUI cleanup must only close `Windscribe` processes that did not
+  exist before the run/task; never stop `WindscribeService` or `windscribe-cli`
+  this way.
 - Test the GUI manually (`Netmend.cmd`, `-NoAuto`, `-DryRun`) at 100% and
   125%/150% display scaling if you change layout or owner-drawn controls.
 - Test `-NoGui -DryRun` and `-NoGui` before opening a pull request that touches

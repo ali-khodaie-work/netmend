@@ -1,5 +1,13 @@
 ﻿# Diagnostics: connectivity tests, VPN/proxy state detection, admin task selection
 
+# Expensive read-only probes (Windscribe CLI, orphan-TUN CIM queries) are cached for the duration
+# of one workflow pass and invalidated after any admin batch so a run stays fast without stale data.
+$script:DiagCache = @{}
+
+function Reset-DiagnosticsCache {
+    $script:DiagCache = @{}
+}
+
 function Invoke-CapturedProcess {
     param([string]$FilePath, [string]$Arguments = '', [int]$TimeoutMs = 6000)
     $result = [PSCustomObject]@{ Started = $false; TimedOut = $false; ExitCode = -1; StdOut = ''; StdErr = '' }
@@ -155,23 +163,64 @@ function Get-ArmanState {
 }
 
 function Get-WindscribeStatus {
+    if ($null -eq $script:DiagCache) { $script:DiagCache = @{} }
+    if ($script:DiagCache.ContainsKey('WindscribeStatus')) { return $script:DiagCache['WindscribeStatus'] }
+    $result = $null
     $cli = 'C:\Program Files\Windscribe\windscribe-cli.exe'
     if (-not (Test-Path -LiteralPath $cli)) {
-        return [PSCustomObject]@{ Installed = $false; Ok = $false; Connection = ''; Firewall = ''; Internet = ''; Raw = '' }
+        $result = [PSCustomObject]@{ Installed = $false; Ok = $false; Connection = ''; Firewall = ''; Internet = ''; Raw = '' }
+    } else {
+        try {
+            $res = Invoke-CapturedProcess -FilePath $cli -Arguments 'status' -TimeoutMs 6000
+            $out = (($res.StdOut + "`n" + $res.StdErr).Trim())
+            if ($res.TimedOut) { $out = ($out + "`n[status timed out after 6s]").Trim() }
+            $conn = ''; $fw = ''; $net = ''
+            if ($out -match '(?m)^\s*Connection:\s*(.+?)\s*$') { $conn = $matches[1].Trim() }
+            if ($out -match '(?m)^\s*Firewall:\s*(.+?)\s*$') { $fw = $matches[1].Trim() }
+            if ($out -match '(?m)^\s*Internet:\s*(.+?)\s*$') { $net = $matches[1].Trim() }
+            $ok = ((-not $res.TimedOut) -and [bool]($conn -or $fw))
+            $result = [PSCustomObject]@{ Installed = $true; Ok = $ok; Connection = $conn; Firewall = $fw; Internet = $net; Raw = $out.Trim() }
+        } catch {
+            $result = [PSCustomObject]@{ Installed = $true; Ok = $false; Connection = ''; Firewall = ''; Internet = ''; Raw = '' }
+        }
     }
+    $script:DiagCache['WindscribeStatus'] = $result
+    return $result
+}
+
+function Get-WindscribeGuiProcessIds {
+    # Process IDs of the Windscribe desktop GUI (not WindscribeService.exe).
+    $ids = New-Object System.Collections.ArrayList
     try {
-        $res = Invoke-CapturedProcess -FilePath $cli -Arguments 'status' -TimeoutMs 6000
-        $out = (($res.StdOut + "`n" + $res.StdErr).Trim())
-        if ($res.TimedOut) { $out = ($out + "`n[status timed out after 6s]").Trim() }
-        $conn = ''; $fw = ''; $net = ''
-        if ($out -match '(?m)^\s*Connection:\s*(.+?)\s*$') { $conn = $matches[1].Trim() }
-        if ($out -match '(?m)^\s*Firewall:\s*(.+?)\s*$') { $fw = $matches[1].Trim() }
-        if ($out -match '(?m)^\s*Internet:\s*(.+?)\s*$') { $net = $matches[1].Trim() }
-        $ok = ((-not $res.TimedOut) -and [bool]($conn -or $fw))
-        return [PSCustomObject]@{ Installed = $true; Ok = $ok; Connection = $conn; Firewall = $fw; Internet = $net; Raw = $out.Trim() }
-    } catch {
-        return [PSCustomObject]@{ Installed = $true; Ok = $false; Connection = ''; Firewall = ''; Internet = ''; Raw = '' }
-    }
+        foreach ($p in @(Get-Process -Name 'Windscribe' -ErrorAction SilentlyContinue)) {
+            if ($p -and @('WindscribeService', 'windscribe-cli') -notcontains [string]$p.ProcessName) { [void]$ids.Add([int]$p.Id) }
+        }
+    } catch { }
+    return @($ids)
+}
+
+function Stop-NewWindscribeGui {
+    # WindscribeService relaunches the Windscribe GUI when the service is restarted. Netmend does
+    # not want to open that window behind the user's back, so it closes only GUI instances that
+    # appeared after the run/task started; a window the user already had open is left untouched.
+    param([int[]]$ExistingIds = @())
+    $stopped = New-Object System.Collections.ArrayList
+    $existing = @($ExistingIds)
+    try {
+        foreach ($p in @(Get-Process -Name 'Windscribe' -ErrorAction SilentlyContinue)) {
+            if (-not $p) { continue }
+            if (@('WindscribeService', 'windscribe-cli') -contains [string]$p.ProcessName) { continue }
+            if ($existing -contains [int]$p.Id) { continue }
+            try {
+                Stop-Process -Id $p.Id -Force -ErrorAction Stop
+                [void]$stopped.Add([int]$p.Id)
+                Write-Log ("Closed Windscribe GUI window opened by the service restart (pid={0})" -f $p.Id)
+            } catch {
+                Write-Log ("Failed to close Windscribe GUI process pid={0}: {1}" -f $p.Id, $_.Exception.Message) 'WARN'
+            }
+        }
+    } catch { }
+    return @($stopped)
 }
 
 function Get-V2RayRootForPath {
@@ -208,6 +257,8 @@ function Test-V2RayGuiRunning {
 }
 
 function Get-OrphanTunCandidates {
+    if ($null -eq $script:DiagCache) { $script:DiagCache = @{} }
+    if ($script:DiagCache.ContainsKey('OrphanTunCandidates')) { return $script:DiagCache['OrphanTunCandidates'] }
     $result = @()
     $arman = Get-ArmanState
     $ws = Get-WindscribeStatus
@@ -237,6 +288,7 @@ function Get-OrphanTunCandidates {
             $result += [PSCustomObject]@{ Adapter = $a; Routes = $routes; Signature = $sig }
         }
     }
+    $script:DiagCache['OrphanTunCandidates'] = @($result)
     return $result
 }
 
@@ -285,18 +337,24 @@ function Get-PhysicalDnsIssues {
     return $result
 }
 
+function Get-PendingProxyAdminTasks {
+    # Pure decision helper: which admin-level proxy registrations must be purged?
+    # Any non-direct WinHTTP proxy, any Machine-scope proxy variable and any registered
+    # netsh portproxy rule are removed regardless of whether the target is alive or dead.
+    param($WinHttpState, [object[]]$MachineEnvVars = @(), [object[]]$PortProxyRules = @())
+    $tasks = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $WinHttpState -and $WinHttpState.Ok -and -not $WinHttpState.IsDirect) { $tasks.Add('winhttp_reset') }
+    $machineEnvAny = @($MachineEnvVars | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_.Value) }).Count -gt 0
+    if ($machineEnvAny) { $tasks.Add('machine_env') }
+    if (@($PortProxyRules | Where-Object { $null -ne $_ }).Count -gt 0) { $tasks.Add('portproxy_reset') }
+    return @($tasks)
+}
+
 function Get-PendingAdminTasks {
     param([bool]$DirectOk, [bool]$DnsOk, [bool]$SystemOk = $false)
     $tasks = New-Object System.Collections.Generic.List[string]
-    $w = Get-WinHttpProxyState
-    if ($w.Ok -and $w.IsDeadLoopback) { $tasks.Add('winhttp_reset') }
-
-    $machineEnvDead = $false
-    foreach ($e in @(Get-ProxyEnvVars -Scope 'Machine')) {
-        $info = Get-DeadLoopbackProxyInfo -ProxyString $e.Value
-        if ($info -and $info.Applicable -and -not $info.AnyLive) { $machineEnvDead = $true }
-    }
-    if ($machineEnvDead) { $tasks.Add('machine_env') }
+    $proxyTasks = @(Get-PendingProxyAdminTasks -WinHttpState (Get-WinHttpProxyState) -MachineEnvVars @(Get-ProxyEnvVars -Scope 'Machine') -PortProxyRules @(Get-PortProxyRules))
+    foreach ($pt in $proxyTasks) { $tasks.Add([string]$pt) }
 
     if (-not $DnsOk -and @(Get-PhysicalDnsIssues).Count -gt 0) { $tasks.Add('dns_reset') }
 
@@ -333,6 +391,7 @@ function Get-AdminTaskPersianSummary {
         switch ($t) {
             'winhttp_reset' { $names += 'پروکسی WinHTTP' }
             'machine_env' { $names += 'متغیرهای پروکسی سیستم' }
+            'portproxy_reset' { $names += 'قاعده‌های پورت‌پروکسی ویندوز' }
             'dns_reset' { $names += 'تنظیمات DNS' }
             'windscribe_cleanup' { $names += 'فایروال جاماندهٔ Windscribe' }
             'orphan_tun' { $names += 'آداپتور TUN جامانده' }
@@ -350,19 +409,19 @@ function Write-InitialDiagnostics {
     $known = @(@(10808, 10810, 10820, 10830, 7890, 7891, 10809) | Where-Object { $listenerPorts.Contains([int]$_) })
     Write-Log ("Initial TCP LISTEN on known proxy ports: {0}" -f $(if ($known.Count -gt 0) { $known -join ', ' } else { 'none' }))
     $u = Get-ProxySettings -Scope 'User'
-    Write-Log ("Initial WinINET: ProxyEnable={0} ProxyServer='{1}' AutoConfigURL='{2}'" -f $u.ProxyEnable, $u.ProxyServer, $u.AutoConfigURL)
+    Write-Log ("Initial WinINET: ProxyEnable={0} ProxyServer='{1}' AutoConfigURL='{2}'" -f $u.ProxyEnable, (Protect-ProxyCredentials $u.ProxyServer), (Protect-ProxyCredentials $u.AutoConfigURL))
     foreach ($blob in @(Get-ConnectionsValues -Scope 'User')) {
         $p = ConvertFrom-ConnectionBlob -Bytes $blob.Bytes
         if ($p) {
-            Write-Log ("Initial connection '{0}': flags=0x{1:X} proxy='{2}' pac='{3}' len={4}" -f $blob.Name, $p.Flags, $p.Proxy, $p.Pac, $blob.Bytes.Length)
+            Write-Log ("Initial connection '{0}': flags=0x{1:X} proxy='{2}' pac='{3}' len={4}" -f $blob.Name, $p.Flags, (Protect-ProxyCredentials $p.Proxy), (Protect-ProxyCredentials $p.Pac), $blob.Bytes.Length)
         } else {
             Write-Log ("Initial connection '{0}': unparsed len={1}" -f $blob.Name, $blob.Bytes.Length)
         }
     }
     $w = Get-WinHttpProxyState
-    Write-Log ("Initial WinHTTP: ok={0} direct={1} proxy='{2}' deadLoopback={3}" -f $w.Ok, $w.IsDirect, $w.ProxyString, $w.IsDeadLoopback)
-    foreach ($e in @(Get-ProxyEnvVars -Scope 'User')) { Write-Log ("Initial user env proxy: {0}={1}" -f $e.Name, $e.Value) }
-    foreach ($e in @(Get-ProxyEnvVars -Scope 'Machine')) { Write-Log ("Initial machine env proxy: {0}={1}" -f $e.Name, $e.Value) }
+    Write-Log ("Initial WinHTTP: ok={0} direct={1} proxy='{2}' deadLoopback={3}" -f $w.Ok, $w.IsDirect, (Protect-ProxyCredentials $w.ProxyString), $w.IsDeadLoopback)
+    foreach ($e in @(Get-ProxyEnvVars -Scope 'User')) { Write-Log ("Initial user env proxy: {0}={1}" -f $e.Name, (Protect-ProxyCredentials $e.Value)) }
+    foreach ($e in @(Get-ProxyEnvVars -Scope 'Machine')) { Write-Log ("Initial machine env proxy: {0}={1}" -f $e.Name, (Protect-ProxyCredentials $e.Value)) }
     $ws = Get-WindscribeStatus
     if ($ws.Installed) { Write-Log ("Windscribe status: ok={0} connection='{1}' firewall='{2}' internet='{3}'" -f $ws.Ok, $ws.Connection, $ws.Firewall, $ws.Internet) }
     $arman = Get-ArmanState

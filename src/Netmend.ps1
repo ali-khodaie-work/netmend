@@ -11,7 +11,7 @@
 
 $ErrorActionPreference = 'Continue'
 $script:AppName = 'Netmend'
-$script:AppVersion = '2.1.0'
+$script:AppVersion = '2.2.0'
 $script:NoGui = [bool]$NoGui
 $script:DryRun = [bool]$DryRun
 $script:NoAutoRun = [bool]$NoAuto
@@ -60,6 +60,7 @@ $script:ListenerPortsTime = [DateTime]::MinValue
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
 . (Join-Path $PSScriptRoot 'Diagnostics.ps1')
+. (Join-Path $PSScriptRoot 'Cleanup.ps1')
 . (Join-Path $PSScriptRoot 'Repair.ps1')
 . (Join-Path $PSScriptRoot 'Admin.ps1')
 . (Join-Path $PSScriptRoot 'OpenCode.ps1')
@@ -86,7 +87,12 @@ if ($AdminTask) {
 if ($NoGui) {
     $summary = Invoke-RepairWorkflow
     try {
-        [Console]::Out.WriteLine(("SUMMARY exit={0} systemOk={1} dnsOk={2} directOk={3} changedUser={4} adminFix={5} remaining={6} opencode={7}" -f $summary.ExitCode, $summary.SystemOk, $summary.DnsOk, $summary.DirectOk, $summary.ChangedUser, $summary.AdminFix, (@($summary.RemainingTasks) -join ','), $summary.OpenCodeStatus))
+        $proxyState = 'clean'
+        $proxyChanged = $false
+        $proxyFindings = $false
+        try { $proxyChanged = [bool]$summary.ProxyCleanupChanged; $proxyFindings = [bool]$summary.ProxyCleanupFindings } catch { }
+        if ($proxyChanged) { $proxyState = 'fixed' } elseif ($proxyFindings) { $proxyState = 'needs-fix' }
+        [Console]::Out.WriteLine(("SUMMARY exit={0} systemOk={1} dnsOk={2} directOk={3} changedUser={4} adminFix={5} remaining={6} opencode={7} proxyCleanup={8}" -f $summary.ExitCode, $summary.SystemOk, $summary.DnsOk, $summary.DirectOk, $summary.ChangedUser, $summary.AdminFix, (@($summary.RemainingTasks) -join ','), $summary.OpenCodeStatus, $proxyState))
     } catch { }
     exit ([int]$summary.ExitCode)
 }

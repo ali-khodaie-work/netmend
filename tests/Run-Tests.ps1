@@ -124,6 +124,7 @@ $requiredFiles = @(
     'src\Netmend.ps1',
     'src\Common.ps1',
     'src\Diagnostics.ps1',
+    'src\Cleanup.ps1',
     'src\Repair.ps1',
     'src\Admin.ps1',
     'src\OpenCode.ps1',
@@ -255,6 +256,8 @@ $script:ListenerPortsTime = [DateTime]::MinValue
 New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
 . (Join-Path $srcDir 'Common.ps1')
 . (Join-Path $srcDir 'Diagnostics.ps1')
+. (Join-Path $srcDir 'Cleanup.ps1')
+. (Join-Path $srcDir 'Admin.ps1')
 
 # Test-LoopbackHost
 $loopCases = @(
@@ -362,6 +365,262 @@ Assert-Equal -Expected $false -Actual (Test-DeadLocalPac -PacUrl '') -Name 'empt
 # Admin task summary labels
 Assert-Equal -Expected 'پروکسی WinHTTP، تنظیمات DNS' -Actual (Get-AdminTaskPersianSummary -Tasks @('winhttp_reset', 'dns_reset')) -Name 'admin task summary (fa)'
 Assert-Equal -Expected 'custom_task' -Actual (Get-AdminTaskPersianSummary -Tasks @('custom_task')) -Name 'unknown admin task passes through'
+Assert-Equal -Expected 'پروکسی WinHTTP، متغیرهای پروکسی سیستم، قاعده‌های پورت‌پروکسی ویندوز، تنظیمات DNS' -Actual (Get-AdminTaskPersianSummary -Tasks @('winhttp_reset', 'machine_env', 'portproxy_reset', 'dns_reset')) -Name 'admin task summary includes portproxy (fa)'
+
+Write-Section 'Full proxy cleanup (src\Cleanup.ps1, src\Admin.ps1)'
+
+# Endpoint parsing: URL userinfo, URL schemes and default ports
+$ep = @(Get-ProxyEndpoints -ProxyString 'http://alice:sup3rsecretpw@127.0.0.1:8888/path')
+Assert-Equal -Expected 1 -Actual $ep.Count -Name 'URL endpoint with credentials parsed'
+Assert-Equal -Expected '127.0.0.1' -Actual $ep[0].Host -Name 'URL credentials not treated as host'
+Assert-Equal -Expected 8888 -Actual $ep[0].Port -Name 'URL endpoint with credentials keeps port'
+Assert-Equal -Expected 'http' -Actual $ep[0].Scheme -Name 'URL endpoint scheme captured'
+$ep = @(Get-ProxyEndpoints -ProxyString 'socks5://user:pass@[::1]:1080/')
+Assert-Equal -Expected '::1' -Actual $ep[0].Host -Name 'socks5 URL IPv6 host parsed without credentials'
+Assert-Equal -Expected 1080 -Actual $ep[0].Port -Name 'socks5 URL IPv6 port parsed'
+Assert-Equal -Expected $true -Actual $ep[0].IsLoopback -Name 'socks5 URL IPv6 loopback detected'
+$ep = @(Get-ProxyEndpoints -ProxyString 'http://proxy.example/')
+Assert-Equal -Expected 80 -Actual $ep[0].Port -Name 'http:// URL without port defaults to 80'
+$ep = @(Get-ProxyEndpoints -ProxyString 'https://proxy.example/')
+Assert-Equal -Expected 443 -Actual $ep[0].Port -Name 'https:// URL without port defaults to 443'
+$ep = @(Get-ProxyEndpoints -ProxyString 'http=user:pass@proxy.example')
+Assert-Equal -Expected 'proxy.example' -Actual $ep[0].Host -Name 'scheme=userinfo@host parsed without credentials'
+Assert-Equal -Expected 80 -Actual $ep[0].Port -Name 'scheme=http userinfo endpoint defaults to 80'
+
+# Credential masking
+Assert-Equal -Expected 'http://***@127.0.0.1:40111' -Actual (Protect-ProxyCredentials -Text 'http://alice:sup3rsecretpw@127.0.0.1:40111') -Name 'proxy credentials hidden in URL'
+Assert-Equal -Expected 'http=***@proxy.example:8080;https=***@proxy.example:8443' -Actual (Protect-ProxyCredentials -Text 'http=alice:pw@proxy.example:8080;https=bob:pw2@proxy.example:8443') -Name 'proxy credentials hidden in scheme= list'
+Assert-Equal -Expected '***@127.0.0.1:8080' -Actual (Protect-ProxyCredentials -Text 'alice:pw@127.0.0.1:8080') -Name 'bare userinfo@host proxy credentials hidden'
+Assert-Equal -Expected 'https://***@pac.example/proxy.pac' -Actual (Protect-ProxyCredentials -Text 'https://carol:pacsecret@pac.example/proxy.pac') -Name 'PAC URL credentials hidden'
+Assert-Equal -Expected 'http://127.0.0.1:8080' -Actual (Protect-ProxyCredentials -Text 'http://127.0.0.1:8080') -Name 'credential-free proxy unchanged'
+Assert-Equal -Expected '' -Actual (Protect-ProxyCredentials -Text '') -Name 'empty proxy text stays empty'
+
+# Address labels
+$labels = @(Get-ProxyAddressLabels -Value 'http=127.0.0.1:8080;https=127.0.0.1:8443')
+Assert-Equal -Expected '127.0.0.1:8080|127.0.0.1:8443' -Actual ($labels -join '|') -Name 'labels from scheme= proxy list'
+$labels = @(Get-ProxyAddressLabels -Value 'http://alice:sup3rsecretpw@127.0.0.1:8888/path')
+Assert-Equal -Expected '127.0.0.1:8888' -Actual ($labels -join '|') -Name 'label from URL with credentials has no credentials'
+$labels = @(Get-ProxyAddressLabels -Value 'http=127.0.0.1:8080;https=127.0.0.1:8080')
+Assert-Equal -Expected '127.0.0.1:8080' -Actual ($labels -join '|') -Name 'duplicate labels deduplicated'
+$labels = @(Get-ProxyAddressLabels -Value '[::1]:7890')
+Assert-Equal -Expected '[::1]:7890' -Actual ($labels -join '|') -Name 'IPv6 label is bracketed'
+Assert-Equal -Expected '127.0.0.1:8080' -Actual (Format-ProxyHostPort -HostName '127.0.0.1' -Port 8080) -Name 'Format-ProxyHostPort host:port'
+Assert-Equal -Expected '[2001:db8::1]:443' -Actual (Format-ProxyHostPort -HostName '2001:db8::1' -Port 443) -Name 'Format-ProxyHostPort brackets IPv6'
+Assert-Equal -Expected '' -Actual (Format-ProxyHostPort -HostName '' -Port 0) -Name 'Format-ProxyHostPort empty host'
+
+# Findings formatting: exact user-facing sentence and dry-run honesty
+$findings = New-ProxyCleanupFindings
+Add-ProxyCleanupAddress -Findings $findings -Address '127.0.0.1:10810' -Kind 'proxy' -Source 'src1' -LogDetail 'detail1'
+Add-ProxyCleanupAddress -Findings $findings -Address '127.0.0.1:10810' -Kind 'proxy' -Source 'src2' -LogDetail 'detail2'
+Add-ProxyCleanupAddress -Findings $findings -Address 'http://pac.example/proxy.pac' -Kind 'pac' -Source 'pac-src' -LogDetail 'pac detail'
+Assert-Equal -Expected 2 -Actual $findings.Addresses.Count -Name 'findings merge duplicate addresses'
+Assert-Equal -Expected 2 -Actual @($findings.Addresses[0].Sources).Count -Name 'findings merge sources'
+Assert-Equal -Expected 2 -Actual @($findings.Addresses[0].Details).Count -Name 'findings merge log details'
+$realLines = @(Get-ProxyCleanupReportLines -Findings $findings -DryRun $false)
+Assert-Equal -Expected 2 -Actual $realLines.Count -Name 'report line per unique address'
+Assert-Equal -Expected 'آدرس پروکسی قدیمی 127.0.0.1:10810 از تنظیمات ویندوز پاک شد.' -Actual $realLines[0] -Name 'real cleanup report uses exact sample sentence'
+Assert-Equal -Expected 'آدرس PAC قدیمی http://pac.example/proxy.pac از تنظیمات ویندوز پاک شد.' -Actual $realLines[1] -Name 'real cleanup report names old PAC URL'
+$dryLines = @(Get-ProxyCleanupReportLines -Findings $findings -DryRun $true)
+Assert-Equal -Expected 'آدرس پروکسی قدیمی 127.0.0.1:10810 در تنظیمات ویندوز پیدا شد؛ در حالت آزمایشی پاک نشد.' -Actual $dryLines[0] -Name 'dry-run report never claims removal'
+Assert-Equal -Expected 'آدرس PAC قدیمی http://pac.example/proxy.pac در تنظیمات ویندوز پیدا شد؛ در حالت آزمایشی پاک نشد.' -Actual $dryLines[1] -Name 'dry-run PAC report never claims removal'
+$realLog = @(Get-ProxyCleanupLogLines -Findings $findings -DryRun $false)
+Assert-True -Condition ($realLog[0] -clike 'Old proxy address 127.0.0.1:10810: removed from Windows settings*') -Name 'cleanup log records removed proxy address'
+Assert-True -Condition ($realLog[0] -match 'src1' -and $realLog[0] -match 'src2' -and $realLog[0] -match 'detail1' -and $realLog[0] -match 'detail2') -Name 'cleanup log includes merged provenance details'
+$dryLog = @(Get-ProxyCleanupLogLines -Findings $findings -DryRun $true)
+Assert-True -Condition ($dryLog[0] -clike '*found (dry-run, not removed)*') -Name 'dry-run cleanup log never claims removal'
+
+# Notes (flags without addresses)
+$noteFindings = New-ProxyCleanupFindings
+Add-ProxyCleanupNote -Findings $noteFindings -Key 'k1' -RealText 'تنظیم آزمایش' -DryText 'تنظیم آزمایشی' -Source 's' -LogDetail 'd'
+Add-ProxyCleanupNote -Findings $noteFindings -Key 'k1' -RealText 'تکراری' -DryText 'تکراری' -Source 's2' -LogDetail 'd2'
+Assert-Equal -Expected 1 -Actual $noteFindings.Notes.Count -Name 'notes with same key are deduplicated'
+Assert-Equal -Expected 'تنظیم آزمایش.' -Actual (@(Get-ProxyCleanupReportLines -Findings $noteFindings -DryRun $false))[0] -Name 'note report adds trailing period'
+Assert-Equal -Expected 'تنظیم آزمایشی.' -Actual (@(Get-ProxyCleanupReportLines -Findings $noteFindings -DryRun $true))[0] -Name 'note dry report uses dry wording'
+$noteLog = @(Get-ProxyCleanupLogLines -Findings $noteFindings -DryRun $true)
+Assert-True -Condition ($noteLog[0] -clike '*found (dry-run, not removed)*') -Name 'note log has honest dry-run state'
+
+# Pure user cleanup plan: dirty settings, blobs and env
+$blobDirty = New-TestConnectionBlob -Flags 3 -Proxy 'http://alice:sup3rsecretpw@127.0.0.1:10810' -Bypass 'localhost;127.*' -Pac 'http://pac.example/proxy.pac' -Trailing ([byte[]](9, 8))
+$dirtySettings = [PSCustomObject]@{ ProxyEnable = 1; ProxyServer = 'http=127.0.0.1:8080;https=127.0.0.1:8443'; AutoConfigURL = 'https://carol:pacsecret@pac.example/proxy.pac' }
+$dirtyConnections = @(
+    [PSCustomObject]@{ Name = 'DefaultConnectionSettings'; Bytes = $blobDirty },
+    [PSCustomObject]@{ Name = 'CleanOne'; Bytes = (New-TestConnectionBlob -Flags 1 -Proxy '' -Bypass 'localhost' -Pac '') }
+)
+$dirtyEnv = @(
+    [PSCustomObject]@{ Name = 'HTTP_PROXY'; Value = 'http://bob:envsecret@proxy.example:3128'; Scope = 'User' },
+    [PSCustomObject]@{ Name = 'HTTPS_PROXY'; Value = 'http://127.0.0.1:10810'; Scope = 'User' }
+)
+$planDirty = Get-UserProxyCleanupPlan -Settings $dirtySettings -Connections $dirtyConnections -EnvVars $dirtyEnv
+Assert-Equal -Expected $true -Actual $planDirty.WouldChange -Name 'dirty plan proposes changes'
+Assert-Equal -Expected $true -Actual $planDirty.TopChanged -Name 'dirty plan changes top-level WinINET'
+Assert-Equal -Expected $true -Actual $planDirty.BlobsChanged -Name 'dirty plan changes connection blobs'
+Assert-Equal -Expected $true -Actual $planDirty.EnvChanged -Name 'dirty plan changes user env vars'
+Assert-Equal -Expected 3 -Actual @($planDirty.TopChanges).Count -Name 'dirty plan clears ProxyServer, AutoConfigURL and ProxyEnable'
+Assert-Equal -Expected 'ProxyServer|AutoConfigURL|ProxyEnable' -Actual (@($planDirty.TopChanges | ForEach-Object { $_.Name }) -join '|') -Name 'top-level change order and names'
+Assert-Equal -Expected 0 -Actual (@($planDirty.TopChanges | Where-Object { $_.Name -eq 'ProxyEnable' }))[0].Value -Name 'ProxyEnable cleared to 0'
+Assert-Equal -Expected '' -Actual (@($planDirty.TopChanges | Where-Object { $_.Name -eq 'ProxyServer' }))[0].Value -Name 'ProxyServer cleared to empty string'
+Assert-Equal -Expected '' -Actual (@($planDirty.TopChanges | Where-Object { $_.Name -eq 'AutoConfigURL' }))[0].Value -Name 'AutoConfigURL cleared to empty string'
+Assert-Equal -Expected 1 -Actual @($planDirty.BlobWrites).Count -Name 'only dirty connection blob is rewritten'
+Assert-Equal -Expected 'DefaultConnectionSettings' -Actual $planDirty.BlobWrites[0].Name -Name 'rewritten blob name'
+$rebuilt = ConvertFrom-ConnectionBlob -Bytes ([byte[]]$planDirty.BlobWrites[0].Bytes)
+Assert-Equal -Expected 1 -Actual $rebuilt.Flags -Name 'rebuilt blob flags are direct'
+Assert-Equal -Expected '' -Actual $rebuilt.Proxy -Name 'rebuilt blob proxy cleared'
+Assert-Equal -Expected '' -Actual $rebuilt.Pac -Name 'rebuilt blob PAC cleared'
+Assert-Equal -Expected 'localhost;127.*' -Actual $rebuilt.Bypass -Name 'rebuilt blob bypass preserved'
+Assert-Equal -Expected 2 -Actual $rebuilt.Trailing.Length -Name 'rebuilt blob trailing bytes preserved'
+Assert-Equal -Expected 3 -Actual $rebuilt.Counter -Name 'rebuilt blob counter preserved'
+Assert-Equal -Expected 'HTTP_PROXY|HTTPS_PROXY' -Actual (@($planDirty.EnvNames) -join '|') -Name 'proxy env var names selected for removal'
+Assert-Equal -Expected 6 -Actual $planDirty.Findings.Addresses.Count -Name 'dirty plan reports six unique addresses'
+Assert-Equal -Expected '127.0.0.1:8080|127.0.0.1:8443|https://***@pac.example/proxy.pac|127.0.0.1:10810|http://pac.example/proxy.pac|proxy.example:3128' -Actual (@($planDirty.Findings.Addresses | ForEach-Object { $_.Address }) -join '|') -Name 'dirty plan labels are credential-free and deduplicated'
+$item10810 = @($planDirty.Findings.Addresses | Where-Object { $_.Address -eq '127.0.0.1:10810' })[0]
+Assert-Equal -Expected 2 -Actual @($item10810.Sources).Count -Name 'same address from blob and env merged into one sentence'
+Assert-Equal -Expected 'proxy' -Actual $item10810.Kind -Name 'merged blob/env item stays a proxy address'
+$planRealLines = @(Get-ProxyCleanupReportLines -Findings $planDirty.Findings -DryRun $false)
+Assert-True -Condition (@($planRealLines | Where-Object { $_ -eq 'آدرس پروکسی قدیمی 127.0.0.1:10810 از تنظیمات ویندوز پاک شد.' }).Count -eq 1) -Name 'dirty plan emits sample sentence exactly once for 10810'
+$planLogText = (@(Get-ProxyCleanupLogLines -Findings $planDirty.Findings -DryRun $false) -join "`n")
+$planReportText = ($planRealLines -join "`n")
+Assert-True -Condition ($planLogText -notmatch 'sup3rsecretpw' -and $planLogText -notmatch 'envsecret' -and $planLogText -notmatch 'pacsecret') -Name 'dirty plan log lines never contain credentials'
+Assert-True -Condition ($planLogText -match '\*\*\*@' -and $planReportText -notmatch 'sup3rsecretpw' -and $planReportText -notmatch 'pacsecret') -Name 'dirty plan report hides credentials'
+Assert-True -Condition ($planReportText -match 'https://\*\*\*@pac\.example/proxy\.pac') -Name 'dirty plan masks PAC credentials in report'
+
+# Clean state and edge cases
+$planClean = Get-UserProxyCleanupPlan -Settings ([PSCustomObject]@{ ProxyEnable = 0; ProxyServer = ''; AutoConfigURL = '' }) -Connections @([PSCustomObject]@{ Name = 'DefaultConnectionSettings'; Bytes = (New-TestConnectionBlob -Flags 1 -Proxy '' -Bypass 'localhost' -Pac '') }) -EnvVars @()
+Assert-Equal -Expected $false -Actual $planClean.WouldChange -Name 'clean plan proposes no changes'
+Assert-Equal -Expected 0 -Actual $planClean.Findings.Addresses.Count -Name 'clean plan finds no addresses'
+Assert-Equal -Expected 0 -Actual $planClean.Findings.Notes.Count -Name 'clean plan finds no notes'
+$planDisabled = Get-UserProxyCleanupPlan -Settings ([PSCustomObject]@{ ProxyEnable = 0; ProxyServer = '127.0.0.1:9999'; AutoConfigURL = '' }) -Connections @() -EnvVars @()
+Assert-Equal -Expected $true -Actual $planDisabled.WouldChange -Name 'disabled proxy address is still removed'
+Assert-Equal -Expected 1 -Actual @($planDisabled.TopChanges).Count -Name 'disabled proxy only clears ProxyServer'
+Assert-Equal -Expected '127.0.0.1:9999' -Actual $planDisabled.Findings.Addresses[0].Address -Name 'disabled proxy address reported'
+$planEnableOnly = Get-UserProxyCleanupPlan -Settings ([PSCustomObject]@{ ProxyEnable = 1; ProxyServer = ''; AutoConfigURL = '' }) -Connections @() -EnvVars @()
+Assert-Equal -Expected $true -Actual $planEnableOnly.WouldChange -Name 'ProxyEnable without address is turned off'
+Assert-Equal -Expected 'تنظیم پروکسی فعال بدون آدرس در تنظیمات ویندوز خاموش شد.' -Actual (@(Get-ProxyCleanupReportLines -Findings $planEnableOnly.Findings -DryRun $false))[0] -Name 'ProxyEnable-only cleanup has a real report note'
+Assert-Equal -Expected 'تنظیم پروکسی فعال بدون آدرس در تنظیمات ویندوز پیدا شد؛ در حالت آزمایشی خاموش نشد.' -Actual (@(Get-ProxyCleanupReportLines -Findings $planEnableOnly.Findings -DryRun $true))[0] -Name 'ProxyEnable-only cleanup has an honest dry note'
+$blobFlagOnly = New-TestConnectionBlob -Flags 3 -Proxy '' -Bypass 'localhost' -Pac ''
+$planFlagOnly = Get-UserProxyCleanupPlan -Settings $null -Connections @([PSCustomObject]@{ Name = 'SavedLegacySettings'; Bytes = $blobFlagOnly }) -EnvVars @()
+Assert-Equal -Expected $true -Actual $planFlagOnly.WouldChange -Name 'flag-only blob is cleaned'
+Assert-Equal -Expected 1 -Actual $planFlagOnly.Findings.Notes.Count -Name 'flag-only blob creates a note'
+Assert-Equal -Expected 'تنظیم پروکسی اتصال «SavedLegacySettings» بدون آدرس پاک شد.' -Actual (@(Get-ProxyCleanupReportLines -Findings $planFlagOnly.Findings -DryRun $false))[0] -Name 'flag-only blob has a real report note'
+Assert-Equal -Expected 1 -Actual (ConvertFrom-ConnectionBlob -Bytes ([byte[]]$planFlagOnly.BlobWrites[0].Bytes)).Flags -Name 'flag-only blob rewritten with direct flags'
+$blobAuto = New-TestConnectionBlob -Flags 11 -Proxy '127.0.0.1:1080' -Bypass '' -Pac ''
+$planAuto = Get-UserProxyCleanupPlan -Settings $null -Connections @([PSCustomObject]@{ Name = 'AutoDetectBlob'; Bytes = $blobAuto }) -EnvVars @()
+Assert-Equal -Expected 9 -Actual (ConvertFrom-ConnectionBlob -Bytes ([byte[]]$planAuto.BlobWrites[0].Bytes)).Flags -Name 'auto-detect bit preserved in cleaned blob'
+$planBad = Get-UserProxyCleanupPlan -Settings $null -Connections @([PSCustomObject]@{ Name = 'BrokenBlob'; Bytes = ([byte[]](1, 2, 3)) }) -EnvVars @()
+Assert-Equal -Expected $false -Actual $planBad.WouldChange -Name 'unparseable blob is left untouched'
+Assert-Equal -Expected 1 -Actual @($planBad.Warnings).Count -Name 'unparseable blob produces a warning'
+$planEmptyEnv = Get-UserProxyCleanupPlan -Settings $null -Connections @() -EnvVars @([PSCustomObject]@{ Name = 'HTTP_PROXY'; Value = '   '; Scope = 'User' })
+Assert-Equal -Expected $false -Actual $planEmptyEnv.WouldChange -Name 'blank proxy env var is ignored'
+
+# Env / WinHTTP findings helpers
+$envFindings = New-ProxyCleanupFindings
+Add-ProxyEnvFindings -Findings $envFindings -EnvVars @([PSCustomObject]@{ Name = 'HTTP_PROXY'; Value = 'http://u:machinepw@10.0.0.1:8080' }) -ScopeLabel 'سیستم' -LogScope 'machine'
+Assert-Equal -Expected 'آدرس پروکسی قدیمی 10.0.0.1:8080 از تنظیمات ویندوز پاک شد.' -Actual (@(Get-ProxyCleanupReportLines -Findings $envFindings -DryRun $false))[0] -Name 'machine env cleanup report line'
+Assert-Equal -Expected 'متغیر محیطی سیستم HTTP_PROXY' -Actual @($envFindings.Addresses[0].Sources)[0] -Name 'machine env source label'
+Assert-Equal -Expected 'machine env HTTP_PROXY=http://***@10.0.0.1:8080' -Actual @($envFindings.Addresses[0].Details)[0] -Name 'machine env log detail masks credentials'
+$noAddrWinHttp = New-ProxyCleanupFindings
+Add-WinHttpCleanupFindings -Findings $noAddrWinHttp -WinHttpState ([PSCustomObject]@{ Ok = $true; IsDirect = $false; ProxyString = ''; IsDeadLoopback = $false })
+Assert-Equal -Expected 'تنظیم پروکسی WinHTTP بدون آدرس پاک شد.' -Actual (@(Get-ProxyCleanupReportLines -Findings $noAddrWinHttp -DryRun $false))[0] -Name 'WinHTTP without address gets a report note'
+Assert-Equal -Expected 'تنظیم پروکسی WinHTTP بدون آدرس در حالت آزمایشی پاک نشد.' -Actual (@(Get-ProxyCleanupReportLines -Findings $noAddrWinHttp -DryRun $true))[0] -Name 'WinHTTP without address gets an honest dry note'
+
+# Portproxy output parsing (netsh interface portproxy show all)
+$portShow = @'
+Listen on ipv4:             Connect to ipv4:
+
+Address         Port        Address         Port
+--------------- ----------  --------------- ----------
+0.0.0.0         8080        127.0.0.1       80
+127.0.0.1       8081        10.0.0.5        3128
+
+Listen on ipv4:             Connect to ipv6:
+
+Address         Port        Address         Port
+--------------- ----------  --------------- ----------
+0.0.0.0         8443        2001:db8::1     443
+
+Listen on ipv6:             Connect to ipv4:
+
+Address         Port        Address         Port
+--------------- ----------  --------------- ----------
+::              9000        127.0.0.1       9001
+
+Listen on ipv6:             Connect to ipv6:
+
+Address         Port        Address         Port
+--------------- ----------  --------------- ----------
+::1             9443        2001:db8::2     443
+'@
+$portRules = @(ConvertFrom-PortProxyShowOutput -Text $portShow)
+Assert-Equal -Expected 5 -Actual $portRules.Count -Name 'portproxy parser reads all four family sections'
+Assert-Equal -Expected '0.0.0.0' -Actual $portRules[0].ListenAddress -Name 'portproxy listen address parsed'
+Assert-Equal -Expected 8080 -Actual $portRules[0].ListenPort -Name 'portproxy listen port parsed'
+Assert-Equal -Expected '127.0.0.1' -Actual $portRules[0].ConnectAddress -Name 'portproxy connect address parsed'
+Assert-Equal -Expected 80 -Actual $portRules[0].ConnectPort -Name 'portproxy connect port parsed'
+Assert-Equal -Expected 'ipv4|ipv4' -Actual ($portRules[0].ListenFamily + '|' + $portRules[0].ConnectFamily) -Name 'portproxy v4-to-v4 family parsed'
+Assert-Equal -Expected '0.0.0.0:8080 → 127.0.0.1:80' -Actual $portRules[0].Summary -Name 'portproxy rule summary'
+Assert-Equal -Expected 'ipv4|ipv6' -Actual ($portRules[2].ListenFamily + '|' + $portRules[2].ConnectFamily) -Name 'portproxy v4-to-v6 family parsed'
+Assert-Equal -Expected '[2001:db8::1]:443' -Actual $portRules[2].ConnectText -Name 'portproxy IPv6 connect text bracketed'
+Assert-Equal -Expected 'ipv6|ipv4' -Actual ($portRules[3].ListenFamily + '|' + $portRules[3].ConnectFamily) -Name 'portproxy v6-to-v4 family parsed'
+Assert-Equal -Expected '[::]:9000' -Actual $portRules[3].ListenText -Name 'portproxy IPv6 wildcard listen text'
+Assert-Equal -Expected '[2001:db8::2]:443' -Actual $portRules[4].ConnectText -Name 'portproxy v6-to-v6 connect text'
+Assert-Equal -Expected 0 -Actual @(ConvertFrom-PortProxyShowOutput -Text '').Count -Name 'empty portproxy output yields no rules'
+Assert-Equal -Expected 0 -Actual @(ConvertFrom-PortProxyShowOutput -Text "Listen on ipv4:`r`nAddress Port Address Port`r`n").Count -Name 'portproxy header-only output yields no rules'
+$portFindings = New-ProxyCleanupFindings
+Add-PortProxyCleanupFindings -Findings $portFindings -Rules @($portRules[0], $portRules[4])
+$portLines = @(Get-ProxyCleanupReportLines -Findings $portFindings -DryRun $false)
+Assert-Equal -Expected 2 -Actual $portLines.Count -Name 'portproxy findings emit one line per rule'
+Assert-Equal -Expected 'آدرس پروکسی قدیمی 0.0.0.0:8080 از تنظیمات ویندوز پاک شد.' -Actual $portLines[0] -Name 'portproxy cleanup uses sample sentence'
+Assert-Equal -Expected 'آدرس پروکسی قدیمی [::1]:9443 از تنظیمات ویندوز پاک شد.' -Actual $portLines[1] -Name 'portproxy IPv6 cleanup uses bracketed label'
+$portLogText = (@(Get-ProxyCleanupLogLines -Findings $portFindings -DryRun $false) -join "`n")
+Assert-True -Condition ($portLogText.Contains('portproxy 0.0.0.0:8080 -> 127.0.0.1:80 (listen ipv4, connect ipv4)')) -Name 'portproxy log detail records mapping and families'
+
+# Pending proxy admin tasks (pure decision helper)
+$winDirect = [PSCustomObject]@{ Ok = $true; IsDirect = $true }
+$winProxied = [PSCustomObject]@{ Ok = $true; IsDirect = $false }
+$winBroken = [PSCustomObject]@{ Ok = $false; IsDirect = $false }
+Assert-Equal -Expected 0 -Actual @(Get-PendingProxyAdminTasks -WinHttpState $winDirect -MachineEnvVars @() -PortProxyRules @()).Count -Name 'no pending proxy admin tasks on clean system'
+$pendingAll = @(Get-PendingProxyAdminTasks -WinHttpState $winProxied -MachineEnvVars @([PSCustomObject]@{ Name = 'HTTP_PROXY'; Value = 'http://proxy.example:8080' }) -PortProxyRules @($portRules[0]))
+Assert-Equal -Expected 'winhttp_reset|machine_env|portproxy_reset' -Actual ($pendingAll -join '|') -Name 'all proxy admin cleanup tasks selected regardless of liveness'
+Assert-Equal -Expected 0 -Actual @(Get-PendingProxyAdminTasks -WinHttpState $winBroken -MachineEnvVars @([PSCustomObject]@{ Name = 'HTTP_PROXY'; Value = '   ' }) -PortProxyRules @()).Count -Name 'broken WinHTTP probe and blank machine env produce no tasks'
+Assert-Equal -Expected 'machine_env' -Actual (@(Get-PendingProxyAdminTasks -WinHttpState $winDirect -MachineEnvVars @([PSCustomObject]@{ Name = 'HTTPS_PROXY'; Value = 'socks5://127.0.0.1:1080' }) -PortProxyRules @()) -join '|') -Name 'live machine proxy env still requires cleanup'
+
+# Admin result relay and task result shape
+$nrDefault = New-TaskResult -Task 'x' -Status 'ok' -Message 'm'
+Assert-Equal -Expected 0 -Actual @($nrDefault.Lines).Count -Name 'New-TaskResult defaults to no lines'
+$nrLines = New-TaskResult -Task 'x' -Status 'ok' -Message 'm' -Lines @('a', 'b')
+Assert-Equal -Expected 'a|b' -Actual (@($nrLines.Lines) -join '|') -Name 'New-TaskResult carries relay lines'
+$fakeWinHttp = [PSCustomObject]@{ Ok = $true; IsDirect = $false; ProxyString = 'http://alice:adm1nsecret@127.0.0.1:10810'; IsDeadLoopback = $false }
+$adminFindings = New-ProxyCleanupFindings
+Add-WinHttpCleanupFindings -Findings $adminFindings -WinHttpState $fakeWinHttp
+$taskResult = Write-ProxyCleanupAdminResult -Findings $adminFindings -Task 'winhttp_reset' -Message 'done'
+Assert-Equal -Expected 'ok' -Actual $taskResult.Status -Name 'admin cleanup result status ok'
+Assert-Equal -Expected 1 -Actual @($taskResult.Lines).Count -Name 'admin cleanup result returns report lines for parent relay'
+Assert-Equal -Expected 'آدرس پروکسی قدیمی 127.0.0.1:10810 از تنظیمات ویندوز پاک شد.' -Actual $taskResult.Lines[0] -Name 'admin cleanup relay line uses exact sample sentence'
+$adminLogText = [IO.File]::ReadAllText($script:LogFile, [Text.Encoding]::UTF8)
+Assert-True -Condition ($adminLogText -match 'Old proxy address 127\.0\.0\.1:10810: removed from Windows settings') -Name 'admin cleanup log records removed address'
+Assert-True -Condition ($adminLogText -notmatch 'adm1nsecret') -Name 'admin cleanup log masks proxy credentials'
+
+# Process-inherited proxy variables are cleared for this run only
+$savedProcessProxy = @()
+$procVars = [Environment]::GetEnvironmentVariables([EnvironmentVariableTarget]::Process)
+foreach ($k in $procVars.Keys) {
+    if ([string]$k -match '(?i)^(http|https|all|ftp|socks|ws|wss)_proxy$') { $savedProcessProxy += [PSCustomObject]@{ Name = [string]$k; Value = [string]$procVars[$k] } }
+}
+$proxyEnvNames = @('HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'FTP_PROXY', 'ftp_proxy', 'SOCKS_PROXY', 'socks_proxy', 'WS_PROXY', 'ws_proxy', 'WSS_PROXY', 'wss_proxy')
+try {
+    foreach ($n in $proxyEnvNames) { if ([Environment]::GetEnvironmentVariable($n, [EnvironmentVariableTarget]::Process)) { [Environment]::SetEnvironmentVariable($n, $null, [EnvironmentVariableTarget]::Process) } }
+    [Environment]::SetEnvironmentVariable('HTTP_PROXY', 'http://alice:procsecret@127.0.0.1:10808', [EnvironmentVariableTarget]::Process)
+    [Environment]::SetEnvironmentVariable('https_proxy', 'http://127.0.0.1:10809', [EnvironmentVariableTarget]::Process)
+    $noBefore = [Environment]::GetEnvironmentVariable('NO_PROXY', [EnvironmentVariableTarget]::Process)
+    $cleared = @(Clear-InheritedProxyEnv)
+    Assert-Equal -Expected 2 -Actual $cleared.Count -Name 'inherited process proxy vars cleared for this run'
+    Assert-True -Condition (@($cleared | Where-Object { $_.Name -eq 'HTTP_PROXY' -and $_.Value -match 'procsecret' }).Count -eq 1) -Name 'cleared env list reports original value for redacted logging'
+    Assert-True -Condition ($null -eq [Environment]::GetEnvironmentVariable('HTTP_PROXY', [EnvironmentVariableTarget]::Process)) -Name 'process HTTP_PROXY removed'
+    Assert-True -Condition ($null -eq [Environment]::GetEnvironmentVariable('https_proxy', [EnvironmentVariableTarget]::Process)) -Name 'process https_proxy removed'
+    Assert-Equal -Expected $noBefore -Actual ([Environment]::GetEnvironmentVariable('NO_PROXY', [EnvironmentVariableTarget]::Process)) -Name 'NO_PROXY is not treated as a proxy variable'
+} finally {
+    foreach ($n in $proxyEnvNames) { [Environment]::SetEnvironmentVariable($n, $null, [EnvironmentVariableTarget]::Process) }
+    foreach ($e in $savedProcessProxy) { [Environment]::SetEnvironmentVariable($e.Name, $e.Value, [EnvironmentVariableTarget]::Process) }
+}
 
 Remove-Item -LiteralPath $script:AppRoot -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -439,6 +698,12 @@ try {
     $script:BackupDone = $false
     $script:LogFile = Join-Path $ocRoot 'tests.log'
 
+    $cand = @(Get-OpenCodeLocalProxyCandidates -ListeningPorts @(7890, 10810, 443, 10810, 28894, 10820))
+    Assert-Equal -Expected 'http://127.0.0.1:10810|http://127.0.0.1:10820|http://127.0.0.1:7890|http://127.0.0.1:443|http://127.0.0.1:28894' -Actual ($cand -join '|') -Name 'OpenCode local proxy candidates prefer common ports and deduplicate'
+    Assert-Equal -Expected 0 -Actual @(Get-OpenCodeLocalProxyCandidates -ListeningPorts @()).Count -Name 'OpenCode local proxy candidates empty without listeners'
+    $wsIds = @(Get-WindscribeGuiProcessIds)
+    Assert-True -Condition ($wsIds -is [array]) -Name 'Windscribe GUI detection returns an array'
+
     $stateMissing = Get-OpenCodeProxyState -ConfigDir $ocDir
     Assert-Equal -Expected $false -Actual $stateMissing.Found -Name 'OpenCode state: missing directory reported as not found'
 
@@ -506,6 +771,18 @@ try {
     Assert-Equal -Expected 'clean' -Actual $res2.Status -Name 'OpenCode repair: second run finds nothing to fix'
     Assert-Equal -Expected $false -Actual $res2.Changed -Name 'OpenCode repair: second run reports no change'
 
+    # Dry-run workflow passes -IgnoreSystemProxy because Windows proxy cleanup is only simulated.
+    Write-OpenCodeTestService -Dir $ocDir -JsonText $staleJson
+    $script:DryRun = $true
+    $backupCountBefore = @(Get-ChildItem -LiteralPath $ocBackup -File -ErrorAction SilentlyContinue).Count
+    $resIgn = Repair-OpenCodeProxy -Probe { $false } -IgnoreSystemProxy
+    Assert-Equal -Expected 'dryrun-clear' -Actual $resIgn.Status -Name 'OpenCode dry run: IgnoreSystemProxy detects stale proxy as removable'
+    Assert-Equal -Expected $true -Actual $resIgn.Changed -Name 'OpenCode dry run: IgnoreSystemProxy reports pending change'
+    Assert-True -Condition ($resIgn.Message -match '40111') -Name 'OpenCode dry run: IgnoreSystemProxy message names stale port'
+    Assert-Equal -Expected $staleJson -Actual ([IO.File]::ReadAllText((Join-Path $ocDir 'service.json'))) -Name 'OpenCode dry run: IgnoreSystemProxy leaves service.json unchanged'
+    Assert-Equal -Expected $backupCountBefore -Actual @(Get-ChildItem -LiteralPath $ocBackup -File -ErrorAction SilentlyContinue).Count -Name 'OpenCode dry run: IgnoreSystemProxy writes no backup'
+    $script:DryRun = $false
+
     # Real-world shape: only loopback exclusions remain with keys that differ by case.
     $realLikeJson = @'
 {
@@ -546,6 +823,8 @@ try {
     Assert-Equal -Expected 'unit-test-service-password' -Actual (Get-OpenCodeTestTopValue -Config $saved -Name 'password') -Name 'OpenCode repair: password preserved after update'
     Assert-Equal -Expected 'keep-me' -Actual (Get-OpenCodeTestEnvValue -Config $saved -Name 'CUSTOM_FLAG') -Name 'OpenCode repair: unrelated env preserved after update'
     Assert-Equal -Expected '127.0.0.1,localhost,::1' -Actual (Get-OpenCodeTestEnvValue -Config $saved -Name 'no_proxy') -Name 'OpenCode repair: lowercase no_proxy preserved after update'
+    Assert-Equal -Expected $true -Actual $res.FinalCheckOk -Name 'OpenCode repair: final connectivity check passes after update'
+    Assert-True -Condition ($res.Message -match 'آزمایش نهایی اتصال از طریق پروکسی http://127\.0\.0\.1:10809 موفق بود') -Name 'OpenCode repair: final connectivity result reported to user'
 
     # Matching active proxy: no change, file untouched.
     $before = [IO.File]::ReadAllText((Join-Path $ocDir 'service.json'))
@@ -574,6 +853,12 @@ try {
     $res = Repair-OpenCodeProxy -Probe { param($u) return ($u -eq 'http://127.0.0.1:10809') }
     Assert-Equal -Expected 'ok' -Actual $res.Status -Name 'OpenCode repair: working manual proxy is kept'
     Assert-Equal -Expected $manualJson -Actual ([IO.File]::ReadAllText((Join-Path $ocDir 'service.json'))) -Name 'OpenCode repair: working manual proxy file untouched'
+
+    $script:DryRun = $true
+    $resIgnManual = Repair-OpenCodeProxy -Probe { param($u) return ($u -eq 'http://127.0.0.1:10809') } -IgnoreSystemProxy
+    Assert-Equal -Expected 'ok' -Actual $resIgnManual.Status -Name 'OpenCode dry run: IgnoreSystemProxy still keeps a reachable manual proxy'
+    Assert-Equal -Expected $manualJson -Actual ([IO.File]::ReadAllText((Join-Path $ocDir 'service.json'))) -Name 'OpenCode dry run: IgnoreSystemProxy manual proxy file untouched'
+    $script:DryRun = $false
 
     # Credentials in a dead proxy URL are redacted in reports and logs.
     $credJson = @'
@@ -606,7 +891,7 @@ $entry = Join-Path $srcDir 'Netmend.ps1'
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 $verOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File $entry -Version 2>&1 | Out-String
-Assert-True -Condition ($verOut -match 'Netmend\s+2\.1\.0') -Name '-Version prints "Netmend 2.1.0"' -Detail $verOut.Trim()
+Assert-True -Condition ($verOut -match 'Netmend\s+2\.2\.0') -Name '-Version prints "Netmend 2.2.0"' -Detail $verOut.Trim()
 
 if ($SkipIntegration) {
     Write-Host '  [SKIP] integration dry run (-SkipIntegration)'
@@ -615,6 +900,8 @@ if ($SkipIntegration) {
     $oldHome = $env:NETMEND_HOME
     $oldOcDir = $env:NETMEND_OPENCODE_DIR
     $oldOcNoRestart = $env:NETMEND_OPENCODE_NO_RESTART
+    $oldHttpProxy = [Environment]::GetEnvironmentVariable('HTTP_PROXY', [EnvironmentVariableTarget]::Process)
+    $itProcProxy = 'http://ituser:itprocsecret@127.0.0.1:59999'
     $itOcDir = Join-Path $homeDir 'opencode'
     $itOcSvc = Join-Path $itOcDir 'service.json'
     $itOcStale = '{"password":"it-password","env":{"HTTP_PROXY":"http://127.0.0.1:40111","HTTPS_PROXY":"http://127.0.0.1:40111","http_proxy":"http://127.0.0.1:40111","https_proxy":"http://127.0.0.1:40111","NO_PROXY":"127.0.0.1,localhost,::1"}}'
@@ -626,7 +913,12 @@ if ($SkipIntegration) {
         $env:NETMEND_OPENCODE_NO_RESTART = '1'
         $outFile = Join-Path $env:TEMP ('netmend-it-out-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
         $errFile = Join-Path $env:TEMP ('netmend-it-err-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
-        $p = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $entry + '"'), '-NoGui', '-DryRun', '-NoAuto') -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        [Environment]::SetEnvironmentVariable('HTTP_PROXY', $itProcProxy, [EnvironmentVariableTarget]::Process)
+        try {
+            $p = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $entry + '"'), '-NoGui', '-DryRun', '-NoAuto') -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        } finally {
+            [Environment]::SetEnvironmentVariable('HTTP_PROXY', $oldHttpProxy, [EnvironmentVariableTarget]::Process)
+        }
         # Cache the handle before the process exits, otherwise Windows PowerShell 5.1 can report an empty ExitCode.
         $null = $p.Handle
         $p.WaitForExit()
@@ -637,8 +929,14 @@ if ($SkipIntegration) {
         Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
 
         Assert-True -Condition ($exitCode -eq 0 -or $exitCode -eq 1) -Name ("dry run exits 0 or 1 (got " + $exitCode + ")") -Detail $errText.Trim()
-        Assert-True -Condition ($outText -match 'SUMMARY exit=\d systemOk=(True|False) dnsOk=(True|False) directOk=(True|False)') -Name 'dry run prints SUMMARY line'
-        Assert-True -Condition ($outText -match 'opencode=\S+') -Name 'dry run SUMMARY reports OpenCode status'
+        Assert-True -Condition ($outText -match 'SUMMARY exit=\d systemOk=(True|False) dnsOk=(True|False) directOk=(True|False) changedUser=(True|False) adminFix=(True|False) remaining=\S* opencode=\S+ proxyCleanup=(clean|fixed|needs-fix)') -Name 'dry run prints complete SUMMARY line'
+        Assert-True -Condition ($outText -notmatch 'proxyCleanup=fixed') -Name 'dry run never reports proxy cleanup as applied'
+        Assert-True -Condition ($outText -notmatch 'از تنظیمات ویندوز پاک شد\.') -Name 'dry run never claims old addresses were removed'
+        if ($outText -match 'proxyCleanup=needs-fix') {
+            Assert-True -Condition ($outText -match 'در حالت آزمایشی پاک نشد') -Name 'dry run proxyCleanup=needs-fix uses honest dry-run wording'
+        }
+        Assert-True -Condition ($outText -match 'پروکسی محیطیِ این اجرا') -Name 'dry run reports ignored inherited process proxy'
+        Assert-True -Condition ($outText -match '\*\*\*@127\.0\.0\.1:59999' -and $outText -notmatch 'itprocsecret') -Name 'dry run masks credentials of inherited process proxy'
         $logDir = Join-Path $homeDir 'logs'
         $logs = @(Get-ChildItem -LiteralPath $logDir -Filter 'run-*.log' -ErrorAction SilentlyContinue)
         Assert-True -Condition ($logs.Count -ge 1) -Name 'dry run writes a run log under NETMEND_HOME\logs'
@@ -648,10 +946,14 @@ if ($SkipIntegration) {
             Assert-True -Condition ($logText -match 'DryRun') -Name 'run log records DryRun mode'
             Assert-True -Condition ($logText -match 'OpenCode dry-run') -Name 'dry run logs the stale OpenCode proxy it would fix'
             Assert-True -Condition ($logText -notmatch 'it-password') -Name 'run log never contains the OpenCode service password'
+            Assert-True -Condition ($logText -notmatch 'itprocsecret') -Name 'run log never contains inherited proxy credentials'
+            Assert-True -Condition ($logText -match 'Ignored inherited process proxy env HTTP_PROXY=') -Name 'run log records ignored inherited process proxy'
+            Assert-True -Condition ($logText -notmatch 'removed from Windows settings') -Name 'dry-run log never claims Windows proxy removal'
         }
         Assert-Equal -Expected $itOcStale -Actual ([IO.File]::ReadAllText($itOcSvc, [Text.Encoding]::UTF8)) -Name 'dry run leaves the OpenCode service.json untouched'
         Assert-True -Condition ($errText.Trim().Length -eq 0) -Name 'dry run writes nothing to stderr' -Detail $errText.Trim()
     } finally {
+        [Environment]::SetEnvironmentVariable('HTTP_PROXY', $oldHttpProxy, [EnvironmentVariableTarget]::Process)
         $env:NETMEND_HOME = $oldHome
         $env:NETMEND_OPENCODE_DIR = $oldOcDir
         $env:NETMEND_OPENCODE_NO_RESTART = $oldOcNoRestart

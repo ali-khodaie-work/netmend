@@ -164,6 +164,17 @@ function Test-LoopbackHost {
     return $false
 }
 
+function Protect-ProxyCredentials {
+    # Hide URL credentials before a proxy/PAC value is written to logs or reports.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $safe = $Text -replace '(?i)([a-z][a-z0-9+.-]*://)[^/;\s]*@', '$1***@'
+    $safe = $safe -replace '(?i)((?:https?|socks[45h]?|ftp|wss?)=)[^/;\s]*@', '$1***@'
+    # Also mask the bare user:password@host:port form accepted by some proxy variables.
+    if ($safe -match '^[^/;\s=]+@[^/;\s=]+$') { $safe = ($safe -replace '^.*@', '***@') }
+    return $safe
+}
+
 function Get-ProxyEndpoints {
     param([string]$ProxyString)
     $list = New-Object System.Collections.Generic.List[object]
@@ -173,9 +184,15 @@ function Get-ProxyEndpoints {
         if (-not $s) { continue }
         $raw = $s
         $scheme = ''
-        if ($s -match '^([A-Za-z][A-Za-z0-9+.-]*)=(.+)$') { $scheme = $matches[1]; $s = $matches[2] }
-        $s = $s -replace '^[A-Za-z][A-Za-z0-9+.-]*://', ''
+        if ($s -match '^([A-Za-z][A-Za-z0-9+.-]*)=(.+)$') {
+            $scheme = $matches[1]; $s = $matches[2].Trim()
+        } elseif ($s -match '^([A-Za-z][A-Za-z0-9+.-]*)://(.+)$') {
+            $scheme = $matches[1]; $s = $matches[2].Trim()
+        }
         $s = ($s -split '/')[0]
+        # Credentials can appear as user:password@host:port; never treat them as part of the host.
+        $at = $s.LastIndexOf('@')
+        if ($at -ge 0) { $s = $s.Substring($at + 1) }
         $hostName = ''
         $port = 0
         if ($s -match '^\[([^\]]+)\]:(\d+)$') {
@@ -385,6 +402,8 @@ function Ensure-Backup {
         $connMachine = @(Get-ConnectionsValues -Scope 'Machine' | ForEach-Object { @{ Name = $_.Name; Base64 = [Convert]::ToBase64String($_.Bytes) } })
         $envUser = @(Get-ProxyEnvVars -Scope 'User' | ForEach-Object { @{ Name = $_.Name; Value = $_.Value } })
         $envMachine = @(Get-ProxyEnvVars -Scope 'Machine' | ForEach-Object { @{ Name = $_.Name; Value = $_.Value } })
+        $portProxy = @()
+        try { $portProxy = @(Get-PortProxyRules | ForEach-Object { @{ Listen = $_.ListenText; Connect = $_.ConnectText; ListenFamily = $_.ListenFamily; ConnectFamily = $_.ConnectFamily } }) } catch { }
         $dnsItems = @()
         foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
             $v4 = @(); $v6 = @()
@@ -402,12 +421,14 @@ function Ensure-Backup {
             UserEnv           = $envUser
             MachineEnv        = $envMachine
             WinHttp           = $winhttp
+            PortProxy         = $portProxy
             Dns               = $dnsItems
         }
         $jsonPath = Join-Path $script:BackupDir ('backup-{0}.json' -f $stamp)
         [IO.File]::WriteAllText($jsonPath, ($obj | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding($false)))
         try { & reg.exe export 'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings' (Join-Path $script:BackupDir ('wininet-user-{0}.reg' -f $stamp)) /y 2>$null | Out-Null } catch { }
         try { & reg.exe export 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' (Join-Path $script:BackupDir ('winhttp-machine-{0}.reg' -f $stamp)) /y 2>$null | Out-Null } catch { }
+        try { & reg.exe export 'HKLM\SYSTEM\CurrentControlSet\Services\PortProxy' (Join-Path $script:BackupDir ('portproxy-{0}.reg' -f $stamp)) /y 2>$null | Out-Null } catch { }
         $script:BackupDone = $true
         Write-Log "Backup created: $jsonPath"
     } catch {
