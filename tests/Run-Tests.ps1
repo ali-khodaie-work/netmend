@@ -614,8 +614,10 @@ try {
     $cleared = @(Clear-InheritedProxyEnv)
     Assert-Equal -Expected 2 -Actual $cleared.Count -Name 'inherited process proxy vars cleared for this run'
     Assert-True -Condition (@($cleared | Where-Object { $_.Name -eq 'HTTP_PROXY' -and $_.Value -match 'procsecret' }).Count -eq 1) -Name 'cleared env list reports original value for redacted logging'
-    Assert-True -Condition ($null -eq [Environment]::GetEnvironmentVariable('HTTP_PROXY', [EnvironmentVariableTarget]::Process)) -Name 'process HTTP_PROXY removed'
-    Assert-True -Condition ($null -eq [Environment]::GetEnvironmentVariable('https_proxy', [EnvironmentVariableTarget]::Process)) -Name 'process https_proxy removed'
+    $afterHttp = [Environment]::GetEnvironmentVariable('HTTP_PROXY', [EnvironmentVariableTarget]::Process)
+    $afterHttps = [Environment]::GetEnvironmentVariable('https_proxy', [EnvironmentVariableTarget]::Process)
+    Assert-True -Condition ([string]::IsNullOrEmpty($afterHttp)) -Name 'process HTTP_PROXY removed' -Detail ("after=[" + $afterHttp + "]")
+    Assert-True -Condition ([string]::IsNullOrEmpty($afterHttps)) -Name 'process https_proxy removed' -Detail ("after=[" + $afterHttps + "]")
     Assert-Equal -Expected $noBefore -Actual ([Environment]::GetEnvironmentVariable('NO_PROXY', [EnvironmentVariableTarget]::Process)) -Name 'NO_PROXY is not treated as a proxy variable'
 } finally {
     foreach ($n in $proxyEnvNames) { [Environment]::SetEnvironmentVariable($n, $null, [EnvironmentVariableTarget]::Process) }
